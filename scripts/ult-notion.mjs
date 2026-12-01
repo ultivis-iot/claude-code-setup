@@ -953,10 +953,10 @@ async function cmdStoryCreate(argv) {
     say(`  ✓ #${r.issue_num} → ${wtPath}`);
   }
 
-  const hc = await flow("handoff-comment", ["--file", handoffFile]);
-  if (hc.ok) {
-    try { await N.appendNoteChunks(storyId, hc.json.body); } catch (e) { warn(`WARN: Story handoff 코멘트 추가 실패: ${e.message}`); }
-  }
+  try {
+    const md = readFileSync(join(workdir, "story-handoff.md"), "utf8");
+    await N.appendHandoff(storyId, `${md}\n<!-- ult-story-handoff-json\n${readFileSync(handoffFile, "utf8")}\n-->`);
+  } catch (e) { warn(`WARN: Story handoff 기록 실패: ${e.message}`); }
   cleanup(workdir);
 
   say("");
@@ -1188,7 +1188,7 @@ async function cmdTaskCreate(argv) {
       name: taskName, topic, repo: githubRepo, notion_task_id: taskId, issue_url: issueUrl, issue_num: issueNum, pr_url: "", branch,
       base_branch: baseUsed, worktree: wtPath, parent_task_ids: parentIds, parent_issue_urls: parentUrls, status: "Ready",
     });
-    const hc = `Story Handoff Update\n\nAdded Task: ${taskName}\nIssue: ${issueUrl}\nBranch: ${branch}\nBase Branch: ${baseUsed || "-"}` + (wtPath ? `\nWorktree: ${wtPath}` : "");
+    const hc = `Story Handoff Update\nAdded Task: ${taskName}\nIssue: ${issueUrl}\nBranch: ${branch}\nBase Branch: ${baseUsed || "-"}` + (wtPath ? `\nWorktree: ${wtPath}` : "");
     try { await N.appendCommentNote(storyId, hc); } catch { /* best-effort */ }
   }
 

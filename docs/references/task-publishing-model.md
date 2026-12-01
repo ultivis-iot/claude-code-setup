@@ -23,7 +23,7 @@
 - Task branch는 최신 원격 base에서 만들고, Task PR은 `dev` 또는 repository default branch를 target으로 한다. Story용 GitHub Issue/PR은 만들지 않는다.
 - `Parent Task`는 hierarchy가 아니라 prerequisite/dependency다. dependency가 충족된 Task만 병렬 실행한다.
 - Task `Repository` relation이 repo ownership의 source of truth다. cross-repo reference는 bare issue number가 아니라 `repo#issue` 또는 Issue URL을 쓴다.
-- `tmp/story-handoff.md`와 `tmp/story-handoff.json`을 유지한다. handoff는 Notion Story 페이지 본문(quote 블록)과 각 Task worktree에 남긴다.
+- `tmp/story-handoff.md`와 `tmp/story-handoff.json`을 유지한다. handoff는 Notion Story 페이지 본문(code 블록)과 각 Task worktree에 남긴다.
 - review-cycle은 Task PR마다 수행한다. Story 전체 검증은 모든 Task PR이 merge된 뒤 별도 검증 단계로 수행한다.
 - Story/Task Notion page는 configured template을 사용하고, appended markdown은 raw markdown이 아니라 Notion block으로 렌더링한다.
 - 실행 전에는 `/ult-story-run`으로 Ready/Blocked Task를 확인하고 Ready Task별 subagent prompt를 생성한다. 이때 runner는 로컬/GitHub handoff를 먼저 읽고 Notion은 fallback으로만 쓴다.
@@ -55,7 +55,7 @@ Story 기반 작업은 `tmp/story-handoff.md`와 `tmp/story-handoff.json`을 유
 - Task issue, branch, base branch, worktree, status
 - cross-repo dependency 또는 리뷰에서 나온 carryover
 
-초기 handoff는 Notion Story 페이지 본문(quote 블록)과 각 Task worktree에 남긴다. 이후 실행 중 변경사항, PR URL, 리뷰 carryover, 상태 갱신은 Task worktree handoff와 Notion Story 페이지 본문에 반영한다.
+초기 handoff는 Notion Story 페이지 본문(code 블록)과 각 Task worktree에 남긴다. 이후 실행 중 변경사항, PR URL, 리뷰 carryover, 상태 갱신은 Task worktree handoff와 Notion Story 페이지 본문에 반영한다.
 
 ## Parent Task Dependency
 

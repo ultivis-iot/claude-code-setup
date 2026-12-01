@@ -13,7 +13,6 @@
 //   wt-add --branch <b> [--repo-path <p> | --repo-slug <o/r>] [--base <b>]
 //   handoff-init --file <path> --title <t> --notion-id <id> --notion-url <u> --repo <o/r> --base <b>
 //   handoff-add-task --file <path> --task-json <json|@file>      (json/md 갱신, 각 worktree 로 복사)
-//   handoff-comment --file <path>                                (Notion Story 코멘트용 본문을 1800자 단위로 분할)
 //   handoff-load [ref]                                           (로컬 → GitHub Issue 코멘트 순서)
 //   story-eval --input <json|@file> [--out-dir <dir>]            (Ready/Blocked 판정 + subagent prompt 생성)
 //   story-herdr --summary <summary.json> [--tasks <n,...>]       (Ready Task 를 herdr pane 에서 claude --model/--effort 로 시작)
@@ -275,13 +274,6 @@ cmds["handoff-add-task"] = ({ opt }) => {
   if (i >= 0) h.tasks[i] = { ...h.tasks[i], ...full }; else h.tasks.push(full);
   const md = writeHandoff(opt.file, h);
   out({ json: opt.file, md, tasks: h.tasks.length });
-};
-
-cmds["handoff-comment"] = ({ opt }) => {
-  if (!opt.file) fail("--file 필요");
-  const h = JSON.parse(readFileSync(opt.file, "utf8"));
-  const body = renderMd(h) + `\n<!-- ult-story-handoff-json\n${JSON.stringify(h, null, 2)}\n-->`;
-  out({ body });
 };
 
 function extractHandoff(text) {

@@ -303,37 +303,22 @@ export async function addComment(pageId, content) {
   return notionApi("POST", "/comments", { parent: { page_id: pageId }, rich_text: textItems(String(content)).slice(0, 100) });
 }
 
-// 페이지 본문 끝에 코멘트 없이 기록 (append). 블록 100개 한도/100자 제한은 페이지 작성과 동일해서 403 코멘트 권한 문제가 없다.
+// 짧은 메모를 페이지 본문 끝에 quote 블록으로 기록한다 (코멘트 API 는 통합에 코멘트 권한이 없으면 403).
+// 줄마다 quote 블록 하나(markdown 해석 없이 그대로), 빈 줄은 버리고, 한 번의 append 로 보낸다.
 export async function appendCommentNote(pageId, content) {
-  const text = String(content ?? "");
-  if (!text) return 0;
-  const blocks = [];
-  // 줄마다 별도 quote 블록: quote 안에는 줄바꿈이 들어갈 수 없다(한 블록에 newline 이면 Notion 에서 깨진다).
-  for (const line of text.split(/\r?\n/)) blocks.push(mdToBlocks(`> ${line}`));
-  for (const b of blocks.flat()) await appendBlocks(pageId, [b]);
-  return blocks.length;
+  const lines = String(content ?? "").split(/\r?\n/).filter((l) => l.trim() !== "");
+  if (lines.length === 0) return 0;
+  await appendBlocks(pageId, lines.map((l) => mkBlock("quote", { rich_text: rtext(l) })));
+  return lines.length;
 }
 
-// 긴 본문을 줄 경계 기준으로 여러 페이지 블록 세트로 분할 (handoff 기록처럼 1800자 단위가 필요할 때).
-// 줄 경계에서 분할해야 JSON 같은 구조화된 본문이 chunk 경계에서 깨지지 않는다.
-export async function appendNoteChunks(pageId, content, { size = 1800, prefix = (n) => `[Story handoff ${n}]` } = {}) {
-  const text = String(content ?? "");
+// Story handoff 기록: 본문(markdown 표 + JSON)을 해석하지 않고 code 블록 하나에 그대로 붙인다.
+// code 블록은 줄바꿈을 그대로 담고, 2000자 단위 rich_text 로 나뉘어 들어간다.
+export async function appendHandoff(pageId, body) {
+  const text = String(body ?? "");
   if (!text) return 0;
-  const lines = text.split("\n");
-  const chunks = [];
-  let current = "";
-  for (const line of lines) {
-    if (current.length + line.length + 1 > size && current) {
-      chunks.push(current);
-      current = line;
-    } else {
-      current = current ? current + "\n" + line : line;
-    }
-  }
-  if (current) chunks.push(current);
-  for (let n = 1; n <= chunks.length; n++)
-    await appendCommentNote(pageId, `${prefix(n)}\n${chunks[n - 1]}`);
-  return chunks.length;
+  await appendBlocks(pageId, [mkBlock("code", { rich_text: rtext(text), language: "markdown" })]);
+  return 1;
 }
 
 // ---------------------------------------------------------------- 속성 읽기 헬퍼

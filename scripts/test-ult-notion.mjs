@@ -114,6 +114,13 @@ const ghState = () => JSON.parse(readFileSync(join(GHDIR, "state.json"), "utf8")
 // Notion 코멘트 API 가 아니라 페이지 블록(quote)으로 기록하는 appendCommentNote 을 검증한다.
 const commentsOf = (id) => (mock.blocks.get(id) || []).filter((b) => b.type === "quote").map((b) => (b.quote.rich_text || []).map((x) => x.plain_text).join(""));
 const children = (id) => mock.blocks.get(id) || [];
+const handoffOf = (pageId) => {
+  const kids = children(pageId);
+  const code = kids.find((b) => b.type === "code" && btext(b).startsWith("# Story Handoff"));
+  const m = code && btext(code).match(/<!-- ult-story-handoff-json\n([\s\S]*?)\n-->/);
+  let json = null; try { json = JSON.parse(m ? m[1] : ""); } catch {}
+  return { kids, code, json };
+};
 const btext = (b) => (b[b.type].rich_text || []).map((x) => x.plain_text).join("");
 
 try {
@@ -343,18 +350,8 @@ try {
     check("Task branch comments (4 quote lines)", commentsOf(taskA.id).includes(`Branch: ${numA}-feature-api`) && commentsOf(taskA.id).includes("Base Branch: dev") && commentsOf(taskA.id).includes(`Worktree: ${wtA}`) && commentsOf(taskA.id).includes(`Notion Story: ${createdStory.url}`), JSON.stringify(commentsOf(taskA.id)));
     const hj = JSON.parse(readFileSync(join(wtB, "tmp", "story-handoff.json"), "utf8"));
     check("handoff JSON in each worktree (2 tasks, parent urls)", hj.tasks.length === 2 && hj.story.notion_url === createdStory.url && hj.tasks.find((t) => t.name === "UI 연결").parent_issue_urls[0] === taskA.properties["Issue URL"].url && hj.tasks.find((t) => t.name === "API 추가").parent_issue_urls[0] === T1.properties["Issue URL"].url && existsSync(join(wtA, "tmp", "story-handoff.md")) && hj.tasks.every((t) => t.status === "Ready" && t.base_branch === "dev"), JSON.stringify(hj.tasks));
-    const sc = commentsOf(createdStory.id);
-    check("handoff published to Story page as quote blocks (marker + >=2 chunks)", sc.length >= 3 && sc.some((c) => c.includes("ult-story-handoff-json")) && sc.filter((c) => c.startsWith("[Story handoff ")).length >= 2, `n=${sc.length} first=${JSON.stringify(sc.slice(0, 3))}`);
-    // 줄 단위 quote 블록이라 한 quote 블록 안에 2000자 한도가 적용된다(긴 행이 chunk 경계에서 [Story handoff n] prefix 와 함께 분할됨).
-    // 마지막 "}" quote 블록을 찾아 그 행까지 누적하면 JSON 을 복원할 수 있다.
-    const lastBrace = sc.lastIndexOf("}");
-    const objText = sc.slice(0, lastBrace + 1).join("\n").replace(/^[ \t]*\[Story handoff \d+\]$/gm, "");
-    // "{\n" 이전의 markdown 표/헤더/메타 행을 제거하고 JSON 객체만 추출
-    const braceIdx = objText.indexOf("{\n");
-    const jsonOnly = braceIdx >= 0 ? objText.slice(braceIdx) : objText;
-    let tasksLen = 0, perr = "";
-    try { tasksLen = JSON.parse(jsonOnly)?.tasks?.length ?? 0; } catch (e) { perr = e.message; }
-    check("handoff JSON round-trips from page quote lines", tasksLen === 2, `lastBrace=${lastBrace} braceIdx=${braceIdx} jsonLen=${jsonOnly.length} tail=${JSON.stringify(jsonOnly.slice(-60))} err=${perr}`);
+        const sh = handoffOf(createdStory.id);
+    check("handoff on Story page as one code block (markdown table + JSON, no quote lines)", sh.code && /\| Task \| Repo \|/.test(btext(sh.code)) && sh.json?.tasks?.length === 2 && !sh.kids.some((b) => b.type === "quote"), JSON.stringify(sh.kids.map((b) => b.type + ":" + btext(b))));
     check("ran in parallel-capable manner within reasonable time", Date.now() - t0 < 60000);
     // spec validation
     const bad = await cli(["story-create", "-"], { input: JSON.stringify({ github_repo: "a/b", story: { title: "x" }, tasks: [] }) });
@@ -502,14 +499,8 @@ try {
     check("missing local checkout: warns, does not abort; assignee defaults to current member", r.code === 0 && /⚠ #\d+ repository local checkout 없음: ultivis\/ghost/.test(r.out) && /✅ 발행 완료/.test(r.out), r.all);
     const gs = [...mock.pages.values()].find((p) => p.ds === DB.STORY && lib.pageTitle(p) === "고스트 스토리");
     check("assignee fallback via GitHub->Member DB", gs.properties.Assignee.people[0].id === U1.id);
-    const hccArr = commentsOf(gs.id);
-    const lastBrace = hccArr.lastIndexOf("}");
-    const hcObj = lastBrace >= 0 ? hccArr.slice(0, lastBrace + 1).join("\n").replace(/^[ \t]*\[Story handoff \d+\]$/gm, "") : "";
-    const hcBraceIdx = hcObj.indexOf("{\n");
-    const hcJson = hcBraceIdx >= 0 ? hcObj.slice(hcBraceIdx) : hcObj;
-    let hj = null, hjErr = "";
-    try { hj = JSON.parse(hcJson); } catch (e) { hjErr = e.message; }
-    check("handoff marks Worktree Failed", hj?.tasks?.[0]?.status === "Worktree Failed" && hj?.tasks?.[0]?.worktree === "", `err=${hjErr} lastBrace=${lastBrace} tail=${JSON.stringify(hcJson.slice(-60))}`);
+    const gh = handoffOf(gs.id);
+    check("handoff marks Worktree Failed", gh.json?.tasks?.[0]?.status === "Worktree Failed" && gh.json?.tasks?.[0]?.worktree === "", JSON.stringify(gh.json));
     // pagination (in-process)
     process.env.NOTION_API_BASE = mock.base; process.env.NOTION_TOKEN = "tok-env";
     for (let i = 0; i < 230; i++) mock.addPage("page-ds", { Name: T("row " + i) });
@@ -524,8 +515,11 @@ try {
     const miss = mock.addPage("page-ds", { Name: T("miss") }, { children: [h("paragraph", "only")] });
     await lib.insertBlocksAfterText(miss.id, blocks.slice(0, 2), "설명");
     check("anchor missing -> appended at end", children(miss.id).map(btext).join() === "only,p0,p1");
-    const cm = await lib.appendCommentNote(S1.id, "line1\nline2\nline3");
-    check("appendCommentNote adds one quote block per line (3 lines -> 3 blocks)", cm === 3);
+    mock.log.length = 0;
+    const nb = children(S1.id).length;
+    const cm = await lib.appendCommentNote(S1.id, "line1\n\n# line2\n  \nline3\n");
+    const added = children(S1.id).slice(nb);
+    check("appendCommentNote: quote per non-empty line, markdown kept literal, one PATCH", cm === 3 && added.map((b) => `${b.type}:${btext(b)}`).join("|") === "quote:line1|quote:# line2|quote:line3" && mock.log.filter((x) => x.method === "PATCH").length === 1, JSON.stringify(added.map(btext)));
   }
 
   // ------------------------------------------------------------ 10c. 대화형(TTY) 경로: script(1) 로 pty 를 준다
