@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 
-const PKG = process.env.GRAFT_PACKAGE || "@nanonets/graft@0.18.0";
+const PKG = process.env.GRAFT_PACKAGE || "@nanonets/graft@0.30.1";
 const VERSION = PKG.slice(PKG.lastIndexOf("@") + 1);
 const err = (...a) => process.stderr.write(a.join(" ") + "\n");
 const run = (c, a, o = {}) => spawnSync(c, a, { encoding: "utf8", windowsHide: true, shell: process.platform === "win32" && ["npm", "graft"].includes(c), ...o });

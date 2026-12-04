@@ -28,8 +28,8 @@ Write-Host "===================================" -ForegroundColor Cyan
 Write-Host ""
 
 Write-Host "0-1. Graft CLI 확인..."
-$GraftPackage = "@nanonets/graft@0.18.0"
-$GraftVersion = "0.18.0"
+$GraftPackage = "@nanonets/graft@0.30.1"
+$GraftVersion = "0.30.1"
 $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $NodeCmd) {
     Write-Host "   Node.js가 없어 Graft 설치를 건너뜁니다." -ForegroundColor Yellow
