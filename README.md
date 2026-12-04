@@ -485,10 +485,10 @@ mkdir -p tmp
 
 ### Graft 코드맵 (선택)
 
-설치·업데이트 스크립트는 Node.js 20 이상과 Graft CLI를 확인합니다. 대화형 실행에서는 `@nanonets/graft@0.18.0` 설치 또는 업데이트 여부를 묻고, 비대화형 실행이나 설치 실패 시에는 권장 명령만 출력한 뒤 workflow 설치를 계속합니다. 현재 Node에서 tree-sitter 네이티브 호환 오류가 나면 LTS Node 24로 다시 시도하면 됩니다.
+설치·업데이트 스크립트는 Node.js 20 이상과 Graft CLI를 확인합니다. 대화형 실행에서는 `@nanonets/graft@0.30.1` 설치 또는 업데이트 여부를 묻고, 비대화형 실행이나 설치 실패 시에는 권장 명령만 출력한 뒤 workflow 설치를 계속합니다. 현재 Node에서 tree-sitter 네이티브 호환 오류가 나면 LTS Node 24로 다시 시도하면 됩니다.
 
 ```bash
-npm install -g @nanonets/graft@0.18.0
+npm install -g @nanonets/graft@0.30.1
 ```
 
 `GRAFT_INSTALL=always`로 확인 없이 설치하고 `GRAFT_INSTALL=never`로 건너뛸 수 있습니다. `ult-flow.mjs wt-add`는 worktree 생성·재사용 직후, 관리형 post-merge hook은 로컬 merge/pull 직후 `graft.mjs refresh`로 `graft build`를 실행합니다. Git hook 파일(`pre-commit`·`pre-push`·`post-merge`)은 Git이 `sh`로 실행하므로 Windows에서도 동작하며, post-merge는 `node`를 호출하는 얇은 래퍼입니다.
