@@ -356,10 +356,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   // 끝난 Story 펼치기
   rows = tui.buildRows(tasks, state);
   tui.handleKey(state, 'G', rows);
-  tui.handleKey(state, 'enter', rows);
+  tui.handleKey(state, 'space', rows);
   rows = tui.buildRows(tasks, state);
   tui.handleKey(state, 'down', rows);
-  tui.handleKey(state, 'enter', rows);
+  tui.handleKey(state, 'space', rows);
   assert.match(tui.render(tasks, state, opts).join('\n'), /✔ x1 {2}끝난 작업/);
   // ← 는 접기 또는 부모로 이동
   rows = tui.buildRows(tasks, state);
@@ -461,6 +461,132 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     // 색이 없어도 표 화면의 선택 행은 › 로 보인다
     const tbl = tui.initState({ mode: 'table' });
     assert.match(tui.render(tasks, tbl, opts).join('\n'), /\n›/);
+  }
+
+  // Story 플랜·Task 플랜 화면
+  {
+    const store2 = path.join(temporary, 'tui-plan-store');
+    const mk2 = (key, plan) => { const dir = path.join(store2, key); ps.initPlan(dir, plan, at(0)); return dir; };
+    const p1 = mk2('repo/wt-p1', { intent: '로그인 흐름을 다시 쓴다\n세션 만료도 처리', story: '인증 개편', task: { title: '로그인 재작성', issue_url: 'https://example.com/o/r/issues/11' }, steps: [
+      { id: 'a1', title: '분석', agent: 'backend', detail: '현재 흐름 조사\n- 쿠키 확인', verify: '조사 문서 작성' },
+      { id: 'a2', title: '구현', agent: 'backend', depends_on: ['a1'], detail: '새 흐름 구현' },
+      { id: 'a3', title: '문서', agent: 'docs', depends_on: ['a1', 'a2'] }] });
+    mk2('repo/wt-p2', { intent: '세션 저장소 교체', story: '인증 개편', task: { title: '세션 저장소', issue_url: 'https://example.com/o/r/issues/12' }, steps: [{ id: 'b1', title: '교체', agent: 'main' }] });
+    ps.transition(p1, { stepId: 'a1', to: 'IN_PROGRESS', now: at(0) });
+    ps.transition(p1, { stepId: 'a1', to: 'BLOCKED', type: 'decision', reason: '방식 결정 필요', now: at(1) });
+    const pt = ps.listTasks(store2, { now: at(2) });
+    const po = { width: 100, height: 30, color: false, now: at(2) };
+    const R = (s, o = po) => tui.render(pt, s, o);
+    const txt = (s, o = po) => R(s, o).map((l) => l.trimEnd()).join('\n');
+    const press = (s, ...keys) => { for (const k of keys) tui.handleKey(s, k, tui.buildRows(pt, s), pt); };
+    // 표: Story 행 Enter → Story 플랜
+    const s = tui.initState({ mode: 'table' });
+    assert.equal(tui.buildRows(pt, s)[0].kind, 'story');
+    press(s, 'enter');
+    let t = txt(s);
+    assert.match(t, /^Plan 현황 › 인증 개편 /);
+    assert.match(t, / 인증 개편\n/);
+    assert.match(t, /wt-p1 {2}#11 .*진행 0\/3/);
+    assert.match(t, /주의 1/);
+    assert.match(t, /의도: 로그인 흐름을 다시 쓴다\n *세션 만료도 처리/, 'intent 줄바꿈');
+    assert.match(t, /wt-p2 {2}#12 .*진행 0\/1/);
+    for (const l of R(s)) assert.equal(tui.cellWidth(l), 100);
+    assert.match(t, /Enter Task 플랜/);
+    // ↓ 로 두 번째 Task 선택(선택 행은 ›), Enter → Task 플랜(Story 플랜에서 왔다)
+    press(s, 'down');
+    assert.match(txt(s), /\n›[^\n]*wt-p2/);
+    press(s, 'up', 'enter');
+    t = txt(s);
+    assert.match(t, /^Plan 현황 › 인증 개편 › wt-p1 {2}#11 /);
+    assert.match(t, /로그인 재작성/, '제목');
+    assert.match(t, /https:\/\/example\.com\/o\/r\/issues\/11/, 'Issue URL');
+    assert.match(t, / 의도\n {3}로그인 흐름을 다시 쓴다\n {3}세션 만료도 처리/);
+    assert.match(t, /개정 {2}r1 .*대기 개정 {2}없음/);
+    assert.match(t, /■ a1 {2}분석 .*backend/);
+    assert.match(t, /\n {6}내용 {2}현재 흐름 조사\n {12}- 쿠키 확인\n {6}완료 기준 {2}조사 문서 작성\n/);
+    assert.match(t, /· a2 {2}구현 .*backend.*\n {6}내용 {2}새 흐름 구현\n {6}선행 {2}a1\n/);
+    assert.match(t, /· a3 {2}문서 .*docs.*\n {6}선행 {2}a1, a2/);
+    for (const l of R(s)) assert.equal(tui.cellWidth(l), 100);
+    assert.match(t, /Esc\/← Story 플랜/);
+    // Step 선택 → Enter → Step 상세 → Esc → Task 플랜 (선택 유지)
+    press(s, 'down', 'enter');
+    t = txt(s);
+    assert.match(t, /^Plan 현황 › 인증 개편 › wt-p1 {2}#11 › a2/);
+    assert.match(t, /Esc Task 플랜으로/);
+    press(s, 'esc');
+    assert.equal(s.view, null);
+    t = txt(s);
+    assert.match(t, /^Plan 현황 › 인증 개편 › wt-p1/);
+    assert.match(t, /\n›[^\n]*a2 {2}구현/);
+    // Esc → Story 플랜 → Esc → 표
+    press(s, 'esc');
+    assert.match(txt(s), /Enter Task 플랜/);
+    press(s, 'left');
+    assert.equal(s.pages.length, 0);
+    assert.match(txt(s), /단계 진행/);
+    // 표: Task 행 Enter → 바로 Task 플랜, Esc → 표. Space 는 펼침 토글, →/← 는 펼치기·접기
+    const s2 = tui.initState({ mode: 'table' });
+    let rows2 = tui.buildRows(pt, s2);
+    s2.cursor = rows2.findIndex((r) => r.kind === 'task' && r.task.key === 'repo/wt-p2');
+    press(s2, 'enter');
+    assert.match(txt(s2), /^Plan 현황 › 인증 개편 › wt-p2/);
+    press(s2, 'esc');
+    assert.equal(s2.pages.length, 0);
+    const openCount = () => tui.buildRows(pt, s2).length;
+    const full = openCount();
+    press(s2, 'space'); assert.ok(openCount() < full, 'Space 접기');
+    press(s2, 'space'); assert.equal(openCount(), full, 'Space 펼치기');
+    press(s2, 'left'); assert.ok(openCount() < full, '← 접기');
+    press(s2, 'right'); assert.equal(openCount(), full, '→ 펼치기');
+    // 표: Step 행 Enter 는 Step 상세
+    rows2 = tui.buildRows(pt, s2);
+    s2.cursor = rows2.findIndex((r) => r.kind === 'step' && r.step.id === 'a1');
+    press(s2, 'enter');
+    assert.deepEqual(s2.view, { key: 'repo/wt-p1', step: 'a1' });
+    assert.equal(s2.pages.length, 0);
+    press(s2, 'esc');
+    // 간트: p → Task 플랜, s → Story 플랜, Esc → 간트, Enter → Step 상세
+    const g2 = tui.initState();
+    let gr2 = tui.buildRows(pt, g2);
+    g2.cursor = gr2.findIndex((r) => r.step.id === 'a2');
+    press(g2, 'p');
+    assert.match(txt(g2), /^Plan 현황 › 인증 개편 › wt-p1/);
+    press(g2, 'esc');
+    assert.equal(g2.mode, 'gantt'); assert.equal(g2.cursor, gr2.findIndex((r) => r.step.id === 'a2'));
+    press(g2, 's');
+    assert.match(txt(g2), /^Plan 현황 › 인증 개편 /);
+    assert.match(txt(g2), /wt-p2/);
+    press(g2, 'esc');
+    press(g2, 'enter');
+    assert.deepEqual(g2.view, { key: 'repo/wt-p1', step: 'a2' });
+    press(g2, 'esc');
+    assert.match(txt(g2, { ...po, width: 130 }), /p Task 플랜 {2}s Story 플랜/);
+    // 간트에서 Story 없는 Task 는 s 무시, p 는 동작
+    const store3 = path.join(temporary, 'tui-plan-store3');
+    ps.initPlan(path.join(store3, 'repo/wt-n'), { intent: '무소속', steps: [{ id: 'n1', title: '단계', agent: 'main' }] }, at(0));
+    const nt = ps.listTasks(store3, { now: at(2) });
+    const g3 = tui.initState();
+    tui.handleKey(g3, 's', tui.buildRows(nt, g3), nt);
+    assert.equal(g3.pages.length, 0, 'Story 없음이면 s 무시');
+    tui.handleKey(g3, 'p', tui.buildRows(nt, g3), nt);
+    assert.match(tui.render(nt, g3, po).join('\n'), /Plan 현황 › \(Story 없음\) › wt-n/);
+    // 긴 Task 플랜: PgDn 으로 스크롤하고 줄이 화면 높이를 지킨다
+    const small = { ...po, height: 12 };
+    const s4 = tui.initState({ mode: 'table' });
+    s4.cursor = tui.buildRows(pt, s4).findIndex((r) => r.kind === 'task' && r.task.key === 'repo/wt-p1');
+    press(s4, 'enter');
+    assert.equal(R(s4, small).length, 12);
+    const first = txt(s4, small);
+    press(s4, 'pgdn');
+    assert.ok(s4.pages[0].scroll > 0 || txt(s4, small) !== first, 'PgDn 스크롤');
+    assert.equal(R(s4, small).length, 12);
+    press(s4, 'pgup', 'pgup');
+    assert.equal(R(s4, small).length, 12);
+    assert.match(txt(s4, small), /Plan 현황 › 인증 개편 › wt-p1/);
+    // 색: TTY 일 때만 SGR
+    assert.match(R(s4, { ...po, color: true }).join('\n'), /\x1b\[/);
+    assert.doesNotMatch(R(s4, po).join('\n'), /\x1b/);
+    assert.deepEqual(tui.parseKeys('\x1b[5~\x1b[6~'), ['pgup', 'pgdn']);
   }
   // CLI step note
   const noteRun = spawnSync(process.execPath, [cli, '--dir', a, 'step', 'note', 's2', '--note', '착수 전 메모'], { encoding: 'utf8' });

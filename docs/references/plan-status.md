@@ -114,7 +114,12 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 - 하단에는 선택한 Task 의 단계 흐름(`depends_on` 깊이로 나눈 층, 예: `db → api → [pg · e2e · doc]`)과 진행 중인 Step 이 나온다. Story 를 고르면 Task 별 막대가 나온다.
 - Step 행에서 Enter(또는 →)를 누르면 상세 화면이 열린다. 상태·담당·경과·선행·시도 횟수, 내용(`detail`), 완료 기준(`verify`), 막힌 사유, 기록(시작·완료·막힘과 `step note` 메모, 로컬 시각)을 보여준다. ↑↓ 스크롤, Esc·← 목록.
 
-키(표 화면): ↑↓(j/k) 이동, →/Enter 펼침·상세, ← 접기·부모로, `g`/`G` 처음·끝, `a` 주의 항목만, `r` 즉시 새로고침, `t` 간트, `q` 종료. 간트 화면에서는 Enter 가 상세, ←→ 가 시간 이동이다. 선택한 행은 배경색으로, 색이 없으면 줄 앞 `›` 로 표시한다. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
+키(표 화면): ↑↓(j/k) 이동, Story·Task 행에서 Enter 는 플랜 화면, →/← 는 펼치기/접기(Space 는 펼침 토글, ← 는 이미 접힌 행에서 부모로), Step 행에서 Enter(또는 →)는 Step 상세, `g`/`G` 처음·끝, `a` 주의 항목만, `r` 즉시 새로고침, `t` 간트, `q` 종료. 간트 화면에서는 Enter 가 Step 상세, 선택한 Step 행 기준으로 `p` 가 그 Task 플랜, `s` 가 그 Story 플랜(Story 없음이면 무시), ←→ 가 시간 이동이다.
+
+### 플랜 화면
+
+- Story 플랜: 경로 `Plan 현황 › <Story>`, Story 이름, 그 Story 의 Task 목록(Task 이름, 단계 `lifecycle`, 진행 n/m, 주의, 의도 `intent`). ↑↓ 로 Task 를 고르고 Enter 로 Task 플랜을 연다. Esc·← 목록.
+- Task 플랜: 경로 `Plan 현황 › <Story> › <Task>`, 제목(`task.title`), Issue URL, 의도, 개정 `revision` 과 승인 대기 개정 수, 모든 Step 을 순서대로(상태 기호·id·제목·담당, 아래에 들여써서 내용 `detail`·완료 기준 `verify`·선행 `depends_on`). ↑↓ 로 Step 을 고르고 PgUp/PgDn 으로 한 화면씩 스크롤한다. Enter 로 Step 상세를 열고 Esc 로 Task 플랜에 돌아온다. Esc·← 는 Story 플랜에서 왔으면 Story 플랜, 아니면 목록으로 돌아간다. 선택한 행은 배경색으로, 색이 없으면 줄 앞 `›` 로 표시한다. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
 
 ## 기존 작업 가져오기
 

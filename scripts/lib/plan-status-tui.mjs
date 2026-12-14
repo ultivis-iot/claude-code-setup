@@ -2,6 +2,7 @@
 // 간트 화면: 왼쪽 Story·Task·Step·담당, 오른쪽 시간축 막대(실제 구간·예정 구간·지금 세로선).
 // 표 화면: 행마다 단계 진행 막대(칸 하나 = Step 하나), 현재 단계, 담당, 경과, 주의 열. 하단에 선택한 Task 의 단계 흐름.
 // 상세 화면: Step 행에서 Enter. 내용(detail), 완료 기준(verify), 막힌 사유, 기록(상태 변경·메모).
+// 플랜 화면: 표에서 Story·Task 행 Enter, 간트에서 s(Story)·p(Task). Story 플랜은 Task 목록, Task 플랜은 의도·개정·모든 Step. state.pages 스택에 쌓고 Esc/← 로 한 단계씩 돌아간다.
 import * as ps from './plan-status.mjs';
 
 const ANSI = { reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m', red: '\x1b[31m', yellow: '\x1b[33m', green: '\x1b[32m', cyan: '\x1b[36m', blue: '\x1b[34m', sel: '\x1b[48;5;238m' };
@@ -64,7 +65,7 @@ export function groupStories(tasks) {
     done: list.every((t) => t.lifecycle === '종료'),
   }));
 }
-export function initState({ mode = 'gantt' } = {}) { return { mode, open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, scroll: 0, scale: null, shift: 0 }; }
+export function initState({ mode = 'gantt' } = {}) { return { mode, open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, pages: [], scroll: 0, scale: null, shift: 0 }; }
 function syncState(state, stories) {
   for (const story of stories) {
     const sid = 'g:' + story.name;
@@ -101,13 +102,41 @@ export function buildRows(tasks, state) {
   }
   return rows;
 }
-export function handleKey(state, key, rows) {
+// 플랜 화면 열기. 표에서는 Story·Task 행, 간트에서는 선택한 Step 행의 Task·Story.
+function openPage(state, kind, row) {
+  if (kind === 'story') { if (!row.story || row.story.name === NO_STORY && state.mode === 'gantt') return; state.pages = [{ kind, name: row.story.name, cursor: 0, scroll: 0, follow: true }]; }
+  else if (row.task) state.pages = [{ kind, key: row.task.key, cursor: 0, scroll: 0, follow: true }];
+}
+function pageKey(state, key, tasks) {
+  const page = state.pages[state.pages.length - 1];
+  const count = page.kind === 'story' ? (groupStories(tasks).find((s) => s.name === page.name)?.tasks.length ?? 0) : (tasks.find((t) => t.key === page.key)?.steps.length ?? 0);
+  const move = (to) => { page.cursor = Math.max(0, Math.min(Math.max(0, count - 1), to)); page.follow = true; };
+  switch (key) {
+    case 'up': case 'k': move(page.cursor - 1); break;
+    case 'down': case 'j': move(page.cursor + 1); break;
+    case 'g': move(0); break;
+    case 'G': move(count - 1); break;
+    case 'pgup': page.scroll = Math.max(0, page.scroll - Math.max(1, (page.body || 10) - 1)); page.follow = false; break;
+    case 'pgdn': page.scroll += Math.max(1, (page.body || 10) - 1); page.follow = false; break;
+    case 'esc': case 'left': state.pages.pop(); break;
+    case 'enter': case 'right': {
+      if (page.kind === 'story') { const t = groupStories(tasks).find((s) => s.name === page.name)?.tasks[page.cursor]; if (t) state.pages.push({ kind: 'task', key: t.key, cursor: 0, scroll: 0, follow: true }); }
+      else { const step = tasks.find((t) => t.key === page.key)?.steps[page.cursor]; if (step) { state.view = { key: page.key, step: step.id }; state.scroll = 0; } }
+      break;
+    }
+    default: break;
+  }
+}
+export function handleKey(state, key, rows, tasks = []) {
   if (key === 'q' || key === '\x03') return { quit: true };
+  if (!state.view && state.pages.length) { pageKey(state, key, tasks); return { quit: false }; }
   if (state.view) {
     if (key === 'up' || key === 'k') state.scroll = Math.max(0, state.scroll - 1);
     else if (key === 'down' || key === 'j') state.scroll += 1;
     else if (key === 'g') state.scroll = 0;
     else if (key === 'esc' || key === 'left' || key === 'enter') state.view = null;
+    else if (key === 'pgup') state.scroll = Math.max(0, state.scroll - 10);
+    else if (key === 'pgdn') state.scroll += 10;
     return { quit: false };
   }
   if (key === 't') { state.mode = state.mode === 'gantt' ? 'table' : 'gantt'; state.cursor = 0; state.top = 0; return { quit: false }; }
@@ -117,6 +146,8 @@ export function handleKey(state, key, rows) {
     else if (key === 'left') { state.shift -= 8; return { quit: false }; }
     else if (key === 'right') { state.shift += 8; return { quit: false }; }
     else if (key === '0') { state.scale = null; state.shift = 0; }
+    else if (key === 'p') { if (rows[state.cursor]) openPage(state, 'task', rows[state.cursor]); return { quit: false }; }
+    else if (key === 's') { if (rows[state.cursor]) openPage(state, 'story', rows[state.cursor]); return { quit: false }; }
   }
   const last = rows.length - 1;
   const row = rows[state.cursor];
@@ -128,7 +159,8 @@ export function handleKey(state, key, rows) {
     case 'g': state.cursor = 0; break;
     case 'G': state.cursor = Math.max(0, last); break;
     case 'right': if (row?.kind === 'step') openView(); else toggle(true); break;
-    case 'enter': case 'space': if (row?.kind === 'step') openView(); else toggle(); break;
+    case 'enter': if (row?.kind === 'step') openView(); else if (row) openPage(state, row.kind, row); break;
+    case 'space': if (row?.kind === 'step') openView(); else toggle(); break;
     case 'left': if (row?.expandable && state.open.has(row.id)) toggle(false); else if (row && row.parent >= 0) state.cursor = row.parent; break;
     case 'a': state.onlyAttention = !state.onlyAttention; state.cursor = 0; state.top = 0; break;
     default: break;
@@ -136,10 +168,10 @@ export function handleKey(state, key, rows) {
   return { quit: false };
 }
 export function parseKeys(chunk) {
-  const map = { '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left', '\r': 'enter', '\n': 'enter', ' ': 'space', '\x1bOA': 'up', '\x1bOB': 'down', '\x1bOC': 'right', '\x1bOD': 'left', '\x1b': 'esc' };
+  const map = { '\x1b[5~': 'pgup', '\x1b[6~': 'pgdn', '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left', '\r': 'enter', '\n': 'enter', ' ': 'space', '\x1bOA': 'up', '\x1bOB': 'down', '\x1bOC': 'right', '\x1bOD': 'left', '\x1b': 'esc' };
   const keys = [];
   for (let i = 0; i < chunk.length;) {
-    const seq = [chunk.slice(i, i + 3), chunk[i]].find((s) => map[s]);
+    const seq = [chunk.slice(i, i + 4), chunk.slice(i, i + 3), chunk[i]].find((s) => map[s]);
     if (seq) { keys.push(map[seq]); i += seq.length; } else { keys.push(chunk[i]); i++; }
   }
   return keys;
@@ -382,8 +414,90 @@ function renderGantt(tasks, state, { width, height, color, now }) {
   out.push(line([[' ' + info, ''], [ct ? '   (' + ct.key + ')' : '', 'dim']], width, opts));
   out.push(line(color ? [[' ', ''], ['█', 'green'], [' 완료  ', 'dim'], ['█', 'yellow'], [' 진행 중  ', 'dim'], ['█', 'red'], [' 막힘  ', 'dim'], ['│', 'blue'], [' 지금', 'dim']]
     : [[' █ 완료  ▓ 진행 중  ■ 막힘  │ 지금', '']], width, opts));
-  out.push(line([['↑↓ 이동  Enter 상세  ←→ 시간 이동  +/- 눈금  0 처음 눈금  t 표  a 주의만  q 종료', 'dim']], width, opts));
+  out.push(line([['↑↓ 이동  Enter 상세  p Task 플랜  s Story 플랜  ←→ 시간 이동  +/- 눈금  0 처음 눈금  t 표  a 주의만  q 종료', 'dim']], width, opts));
   return out.slice(0, height).concat(Array(Math.max(0, height - out.length)).fill(' '.repeat(width)));
+}
+
+// ---- 플랜 화면(Story 플랜·Task 플랜) ----
+const attentionText = (t) => (t.attention.length ? '  주의 ' + t.attention.length + ' (' + [...new Set(t.attention.map((a) => ps.FLAG_LABEL[a.flag] || a.flag))].join(', ') + ')' : '');
+// 항목(item)이 있는 줄은 ↑↓ 로 고를 수 있는 단위의 줄이다. 한 항목이 여러 줄일 수 있다.
+function labelLines(label, text, width, item, color = '') {
+  const indent = ' '.repeat(6 + cellWidth(label) + 2);
+  return wrap(text, Math.max(10, width - indent.length)).map((l, i) => ({ item, parts: [[i ? indent + l : '      ' + label + '  ' + l, color]] }));
+}
+function planPage(state, tasks, width) {
+  const page = state.pages[state.pages.length - 1];
+  const L = [];
+  const blank = () => L.push({ parts: [] });
+  if (page.kind === 'story') {
+    const story = groupStories(tasks).find((s) => s.name === page.name);
+    if (!story) return null;
+    const done = story.steps.filter((s) => s.state === 'DONE').length;
+    L.push({ parts: [[' ' + story.name, 'bold']] });
+    L.push({ parts: [[' Task ' + story.tasks.length + '개 · Step 진행 ' + done + '/' + story.steps.length + (story.attention.length ? ' · 주의 ' + story.attention.length : ''), 'dim']] });
+    blank();
+    story.tasks.forEach((t, i) => {
+      L.push({ item: i, parts: [[' ' + taskName(t), 'bold'], ['  ' + t.lifecycle + '  진행 ' + t.progress.done + '/' + t.progress.total, ''], [attentionText(t), rowColor(t.attention, false)]] });
+      wrap('의도: ' + (t.intent || ''), width - 6).forEach((l, k) => L.push({ item: i, parts: [['    ' + (k ? '    ' : '') + l, 'dim']] }));
+      blank();
+    });
+    return { path: 'Plan 현황 › ' + story.name, count: story.tasks.length, lines: L, back: '목록',
+      help: '↑↓ Task 선택  PgUp/PgDn 스크롤  Enter Task 플랜  Esc/← 목록  q 종료' };
+  }
+  const t = tasks.find((x) => x.key === page.key);
+  if (!t) return null;
+  const parent = state.pages.length > 1 ? state.pages[state.pages.length - 2] : null;
+  L.push({ parts: [[' ' + (t.task?.title || taskName(t)), 'bold']] });
+  L.push({ parts: [[' Issue  ', 'dim'], [t.task?.issue_url || '(없음)', '']] });
+  L.push({ parts: [[' 개정  ', 'dim'], ['r' + t.revision, ''], ['    대기 개정  ', 'dim'], [t.pending_revisions.length ? t.pending_revisions.length + '건 (r' + t.pending_revisions.join(', r') + ')' : '없음', t.pending_revisions.length ? 'yellow' : '']] });
+  blank();
+  L.push({ parts: [[' 의도', 'blue']] });
+  for (const l of wrap(t.intent || '', width - 4)) L.push({ parts: [['   ' + l, '']] });
+  blank();
+  L.push({ parts: [[' Step ' + t.steps.length + '개 · 진행 ' + t.progress.done + '/' + t.progress.total, 'blue']] });
+  t.steps.forEach((s, i) => {
+    L.push({ item: i, parts: [['  ' + ps.STATE_SYMBOL[s.state] + ' ' + s.id + '  ' + s.title, stepColor(s)], ['   ' + s.agent + ' · ' + STATE_LABEL[s.state], 'dim']] });
+    if (s.detail) L.push(...labelLines('내용', s.detail, width, i));
+    if (s.verify) L.push(...labelLines('완료 기준', s.verify, width, i));
+    if (s.depends_on.length) L.push(...labelLines('선행', s.depends_on.join(', '), width, i));
+  });
+  return { path: 'Plan 현황 › ' + (t.story || NO_STORY) + ' › ' + taskName(t), count: t.steps.length, lines: L, back: parent ? 'Story 플랜' : '목록',
+    help: '↑↓ Step 선택  PgUp/PgDn 스크롤  Enter Step 상세  Esc/← ' + (parent ? 'Story 플랜' : '목록') + '  q 종료' };
+}
+function renderPage(tasks, state, { width, height, color }) {
+  const pg = planPage(state, tasks, width);
+  if (!pg) { state.pages = []; return null; }
+  const page = state.pages[state.pages.length - 1];
+  const bodyHeight = Math.max(1, height - 4);
+  page.body = bodyHeight;
+  page.cursor = Math.max(0, Math.min(Math.max(0, pg.count - 1), page.cursor));
+  const span = (i) => { const idx = pg.lines.map((l, k) => (l.item === i ? k : -1)).filter((k) => k >= 0); return idx.length ? [idx[0], idx[idx.length - 1]] : [0, 0]; };
+  page.scroll = Math.max(0, Math.min(page.scroll, Math.max(0, pg.lines.length - bodyHeight)));
+  if (page.follow) {
+    const [a, b] = span(page.cursor);
+    if (a < page.scroll) page.scroll = a; else if (b >= page.scroll + bodyHeight) page.scroll = Math.min(a, b - bodyHeight + 1);
+    page.scroll = Math.max(0, Math.min(page.scroll, Math.max(0, pg.lines.length - bodyHeight)));
+  } else if (pg.count) {
+    // PgUp/PgDn 으로 스크롤하면 선택은 화면 안의 첫 항목으로 옮긴다
+    const visible = [...new Set(pg.lines.slice(page.scroll, page.scroll + bodyHeight).filter((l) => l.item !== undefined).map((l) => l.item))];
+    if (visible.length && !visible.includes(page.cursor)) page.cursor = visible[0];
+  }
+  const opts = { color };
+  const out = [];
+  out.push(line([[pg.path, 'bold'], ['    Esc ' + pg.back, 'dim']], width, opts));
+  out.push(line([['─'.repeat(width), 'dim']], width, opts));
+  for (let i = 0; i < bodyHeight; i++) {
+    const item = pg.lines[page.scroll + i];
+    if (!item) { out.push(' '.repeat(width)); continue; }
+    const selected = item.item === page.cursor;
+    const first = selected && pg.lines[page.scroll + i - 1]?.item !== item.item || selected && i === 0;
+    const parts = item.parts.map((p) => [...p]);
+    if (parts[0]?.[0].startsWith(' ')) parts[0][0] = parts[0][0].slice(1);
+    out.push(line([[selected && !color && first ? '›' : ' ', ''], ...parts], width, { color, selected }));
+  }
+  out.push(line([['─'.repeat(width), 'dim']], width, opts));
+  out.push(line([[pg.help + (pg.lines.length > bodyHeight ? '   (' + (page.scroll + 1) + '–' + Math.min(pg.lines.length, page.scroll + bodyHeight) + '/' + pg.lines.length + '줄)' : ''), 'dim']], width, opts));
+  return out;
 }
 
 // ---- 렌더링 ----
@@ -394,17 +508,19 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
     const task = tasks.find((t) => t.key === state.view.key); const step = task?.steps.find((s) => s.id === state.view.step);
     if (!task || !step) state.view = null;
     else {
+      const back = state.pages.length ? 'Task 플랜' : '목록';
       const body = detailScreen(task, step, width, now);
       const bodyHeight = Math.max(1, height - 4);
       state.scroll = Math.min(state.scroll, Math.max(0, body.length - bodyHeight));
-      out.push(line([['Plan 현황 › ' + (task.story || NO_STORY) + ' › ' + taskName(task) + ' › ' + step.id, 'bold'], ['    Esc 목록으로', 'dim']], width, opts));
+      out.push(line([['Plan 현황 › ' + (task.story || NO_STORY) + ' › ' + taskName(task) + ' › ' + step.id, 'bold'], ['    Esc ' + back + '으로', 'dim']], width, opts));
       out.push(line([['─'.repeat(width), 'dim']], width, opts));
       for (let i = 0; i < bodyHeight; i++) out.push(line(body[state.scroll + i] || [], width, opts));
       out.push(line([['─'.repeat(width), 'dim']], width, opts));
-      out.push(line([['↑↓ 스크롤  Esc/← 목록  q 종료' + (body.length > bodyHeight ? '   (' + (state.scroll + 1) + '–' + Math.min(body.length, state.scroll + bodyHeight) + '/' + body.length + '줄)' : ''), 'dim']], width, opts));
+      out.push(line([['↑↓ 스크롤  Esc/← ' + back + '  q 종료' + (body.length > bodyHeight ? '   (' + (state.scroll + 1) + '–' + Math.min(body.length, state.scroll + bodyHeight) + '/' + body.length + '줄)' : ''), 'dim']], width, opts));
       return out;
     }
   }
+  if (state.pages.length) { const page = renderPage(tasks, state, { width, height, color }); if (page) return page; }
   state.color = color;
   if (state.mode === 'gantt') return renderGantt(tasks, state, { width, height, color, now });
   const rows = buildRows(tasks, state);
@@ -429,7 +545,7 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
   out.push(line([['─'.repeat(width), 'dim']], width, opts));
   const info = panel(rows[state.cursor], width, now, color);
   for (let i = 0; i < PANEL_LINES; i++) out.push(line(info[i] ? [[' ', ''], ...info[i]] : [], width, opts));
-  out.push(line([['↑↓ 이동  →/Enter 펼침·상세  ← 접기  t 간트  a 주의만  r 새로고침  q 종료', 'dim']], width, opts));
+  out.push(line([['↑↓ 이동  Enter Story/Task 플랜·Step 상세  →/← 펼침·접기  Space 펼침 토글  t 간트  a 주의만  r 새로고침  q 종료', 'dim']], width, opts));
   return out;
 }
 
@@ -447,7 +563,8 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
   stdin.on('data', (chunk) => {
     for (const key of parseKeys(chunk)) {
       if (key === 'r') continue;
-      const result = handleKey(state, key, buildRows(ps.listTasks(), state));
+      const tasks = ps.listTasks();
+      const result = handleKey(state, key, buildRows(tasks, state), tasks);
       if (result.quit) { finish(); return; }
     }
     draw();
