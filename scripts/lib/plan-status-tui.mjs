@@ -3,7 +3,7 @@
 // 상세 화면: Step 행에서 Enter. 내용(detail), 완료 기준(verify), 막힌 사유, 기록(상태 변경·메모).
 import * as ps from './plan-status.mjs';
 
-const ANSI = { reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m', red: '\x1b[31m', yellow: '\x1b[33m', green: '\x1b[32m', cyan: '\x1b[36m', blue: '\x1b[34m', rev: '\x1b[7m' };
+const ANSI = { reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m', red: '\x1b[31m', yellow: '\x1b[33m', green: '\x1b[32m', cyan: '\x1b[36m', blue: '\x1b[34m', sel: '\x1b[48;5;238m' };
 const PANEL_LINES = 6;
 const NO_STORY = '(Story 없음)';
 const ACTIVE = ['IN_PROGRESS', 'BLOCKED', 'FAILED'];
@@ -24,16 +24,17 @@ function cut(text, width) {
 }
 export function fit(text, width) { const { out, w } = cut(text, width); return out + ' '.repeat(Math.max(0, width - w)); }
 // 줄 하나를 [글자, 색] 조각들로 만든다. 폭을 넘는 부분은 자르고 남는 칸은 공백으로 채운다.
+// 선택 행은 배경색만 바꾼다. 반전(\x1b[7m)은 █ 막대를 배경색으로 칠해 막대가 가늘게 보이게 한다.
 function line(parts, width, { color, selected = false } = {}) {
   let out = ''; let used = 0;
   for (const [text, name] of parts) {
     if (used >= width) break;
     const { out: piece, w } = cut(text, width - used);
     used += w;
-    out += color && (selected || name) ? (selected ? ANSI.rev : '') + (ANSI[name] || '') + piece + ANSI.reset : piece;
+    out += color && (selected || name) ? (selected ? ANSI.sel : '') + (ANSI[name] || '') + piece + ANSI.reset : piece;
   }
   const pad = ' '.repeat(Math.max(0, width - used));
-  return out + (color && selected ? ANSI.rev + pad + ANSI.reset : pad);
+  return out + (color && selected ? ANSI.sel + pad + ANSI.reset : pad);
 }
 function wrap(text, width) {
   const out = [];

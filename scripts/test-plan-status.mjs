@@ -377,6 +377,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   // 색상 코드는 color 옵션일 때만 들어간다
   assert.match(tui.render(tasks, tui.initState(), { ...opts, color: true }).join('\n'), /\x1b\[31m/);
   assert.doesNotMatch(tui.render(tasks, tui.initState(), opts).join('\n'), /\x1b/);
+  // 선택 행은 반전 대신 배경색으로 강조한다(반전하면 █ 막대가 배경색으로 칠해진다)
+  const colored = tui.render(tasks, tui.initState(), { ...opts, color: true }).join('\n');
+  assert.match(colored, /\x1b\[48;5;238m/);
+  assert.doesNotMatch(colored, /\x1b\[7m/);
   // detail·verify 변경은 문구 변경이라 승인이 필요하다. story 는 자유롭게 바꾼다
   const rv = fresh();
   ps.initPlan(rv, { intent: 'i', story: 'A', steps: [{ id: 'k', title: 'K', detail: '처음' }] }, at(0));
