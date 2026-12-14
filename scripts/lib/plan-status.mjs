@@ -350,6 +350,13 @@ export function loadThresholds(dir) {
   }
   return { ...DEFAULT_THRESHOLDS };
 }
+// (실제 ÷ 예상) 소요 시간 비율의 중앙값. 예상을 적고 끝난 Step 이 2개 미만이면 1, 0.1~10 으로 제한한다.
+export function estimateRatio(steps) {
+  const r = steps.filter((s) => s.state === 'DONE' && s.est_minutes && s.started_at && s.finished_at).map((s) => (new Date(s.finished_at) - new Date(s.started_at)) / 60000 / s.est_minutes).sort((a, b) => a - b);
+  if (r.length < 2) return 1;
+  const mid = Math.floor(r.length / 2);
+  return Math.min(10, Math.max(0.1, r.length % 2 ? r[mid] : (r[mid - 1] + r[mid]) / 2));
+}
 export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir) } = {}) {
   const plan = currentPlan(dir);
   if (!plan) return null;
@@ -360,6 +367,8 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const fromFiles = source === 'files' && meta.worktree_path && fs.existsSync(meta.worktree_path) ? fileActivity(meta.worktree_path, now.getTime()) : null;
   const activity = [touched, fromFiles].filter(Boolean).sort().pop() || null;
   const minutes = (iso) => (iso ? (now - new Date(iso)) / 60000 : null);
+  // 에이전트는 예상을 길게 잡는 경향이 있어, 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값으로 장시간 기준을 보정한다
+  const ratio = estimateRatio(plan.steps.map((s) => { const e = merged[s.id] || {}; return { state: e.state, est_minutes: s.est_minutes, started_at: e.started_at, finished_at: e.finished_at || e.updated_at }; }));
   const steps = plan.steps.map((s) => {
     const state = merged[s.id]?.state || 'PENDING';
     const entry = merged[s.id] || {};
@@ -368,7 +377,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     if (state === 'IN_PROGRESS') {
       const idle = minutes([activity, entry.updated_at].filter(Boolean).sort().pop());
       if (idle !== null && idle > thresholds.stallMinutes) flags.push('stalled');
-      if (elapsed !== null && elapsed > (s.est_minutes || thresholds.longMinutes)) flags.push('long');
+      if (elapsed !== null && elapsed > (s.est_minutes ? s.est_minutes * ratio : thresholds.longMinutes)) flags.push('long');
     }
     if (state === 'BLOCKED') flags.push(entry.blocker?.type === 'decision' ? 'needs-decision' : 'blocked');
     if (state === 'FAILED') flags.push('failed');

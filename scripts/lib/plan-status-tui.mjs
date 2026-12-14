@@ -289,7 +289,7 @@ function detailScreen(task, step, width, now) {
 // 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간만큼 예정으로 그린다.
 // 예상 시간은 est_minutes → 같은 Task 에서 끝난 Step 2개 이상의 실제 소요 시간 중앙값 → 30분 순으로 정한다.
 // 에이전트는 예상을 길게 잡는 경향이 있어, 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값을 남은 Step 의 est_minutes 에 곱한다.
-// (장시간 판정은 이 추정값을 쓰지 않고 est_minutes 와 설정 기준만 쓴다)
+// 장시간 판정도 같은 비율 보정을 쓴다(lib analyze). 실제 소요 시간 중앙값 추정은 화면에만 쓴다.
 export const SCALES = [1, 5, 15, 60, 240, 1440];
 const DEFAULT_EST = 30;
 const MIN = 60000;
@@ -300,10 +300,7 @@ export function medianMinutes(steps) {
   return Math.max(1, Math.round(done.length % 2 ? done[mid] : (done[mid - 1] + done[mid]) / 2));
 }
 const median = (xs) => { const v = [...xs].sort((a, b) => a - b); const mid = Math.floor(v.length / 2); return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2; };
-export function estimateRatio(steps) {
-  const r = steps.filter((s) => s.state === 'DONE' && s.est_minutes && s.started_at && s.finished_at).map((s) => (new Date(s.finished_at) - new Date(s.started_at)) / MIN / s.est_minutes);
-  return r.length < 2 ? 1 : Math.min(10, Math.max(0.1, median(r)));
-}
+export const estimateRatio = ps.estimateRatio;
 export function schedule(steps, now) {
   const byId = new Map(steps.map((s) => [s.id, s])); const end = new Map(); const out = new Map();
   const t = (iso) => new Date(iso).getTime();

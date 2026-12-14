@@ -469,6 +469,15 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     const rp = tui.schedule(ratioSteps, at(20).getTime()).get('c').segs[0];
     assert.equal((rp[1] - rp[0]) / 60000, 15, '60분 × 0.25');
     assert.equal(tui.estimateRatio(ratioSteps.slice(1)), 1, '1개로는 보정하지 않는다');
+    // 장시간 판정도 보정한 예상을 쓴다: 40·20분 예상이 10·5분에 끝났으면 60분 예상 Step 은 15분 넘게 걸리면 장시간
+    const lg = fresh();
+    ps.initPlan(lg, { intent: 'i', steps: [{ id: 'a', title: 'A', est_minutes: 40 }, { id: 'b', title: 'B', est_minutes: 20 }, { id: 'c', title: 'C', est_minutes: 60 }] }, at(0));
+    ps.transition(lg, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) }); ps.transition(lg, { stepId: 'a', to: 'DONE', now: at(10) });
+    ps.transition(lg, { stepId: 'b', to: 'IN_PROGRESS', now: at(10) }); ps.transition(lg, { stepId: 'b', to: 'DONE', now: at(15) });
+    ps.transition(lg, { stepId: 'c', to: 'IN_PROGRESS', now: at(15) });
+    ps.touch(lg, at(30));
+    assert.deepEqual(ps.analyze(lg, { now: at(31) }).steps.find((x) => x.id === 'c').flags, ['long']);
+    assert.deepEqual(ps.analyze(lg, { now: at(29) }).steps.find((x) => x.id === 'c').flags, []);
     assert.equal(tui.medianMinutes([{ state: 'DONE', started_at: at(0).toISOString(), finished_at: at(4).toISOString() }]), null, '1개로는 추정하지 않는다');
     // 색이 없어도 표 화면의 선택 행은 › 로 보인다
     const tbl = tui.initState({ mode: 'table' });
