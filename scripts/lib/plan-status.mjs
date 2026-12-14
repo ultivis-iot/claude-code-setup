@@ -484,7 +484,10 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     const derived = deriveImported(dir, meta, { now, store, ...(pullRequest ? { pullRequest } : {}) });
     // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
     const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
-    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: null, now, thresholds }), source: 'imported', phase: derived.phase, alive: derived.alive };
+    // 예전 형식(가져올 때 Plan·상태를 저장하던 때)의 기록은 worktree 를 더 읽을 수 없으면 저장된 Plan·상태를 그대로 보여 준다
+    const stored = !derived.alive && currentPlan(dir);
+    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || derived.lastEvent, now, thresholds }), source: 'imported', phase: derived.phase, alive: false };
+    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), source: 'imported', phase: derived.phase, alive: derived.alive };
   }
   const plan = currentPlan(dir);
   if (!plan) return null;

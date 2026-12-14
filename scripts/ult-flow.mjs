@@ -28,8 +28,11 @@ import { fileURLToPath } from "node:url";
 
 // Plan 진행 상태 저장소 연결(선택). 설치본에 모듈이 없거나 실패해도 worktree 생성은 막지 않는다.
 const planStatus = await import("./lib/plan-status.mjs").catch(() => null);
+// 연결에 실패하면 worktree 생성은 계속하되, 원인과 복구 방법(오류 문구)을 표준 오류와 결과의 plan_status_error 로 알린다
+let planStatusError = null;
 function linkPlanStatus(wt) {
-  try { return planStatus ? planStatus.link(wt).dir : ""; } catch { return ""; }
+  try { return planStatus ? planStatus.link(wt).dir : ""; }
+  catch (error) { planStatusError = String(error?.message || error); process.stderr.write("plan-status 연결 실패: " + planStatusError + "\n"); return ""; }
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -206,7 +209,7 @@ cmds["wt-add"] = ({ opt }) => {
     if (base) git(["config", `branch.${branch}.gh-merge-base`, base], wt);
     else base = git(["config", `branch.${branch}.gh-merge-base`], wt).out || defaultBase(main);
     graftRefresh(wt, "worktree-reuse");
-    return out({ worktree: wt, branch, base, reused: true, repo_path: main, plan_status_dir: linkPlanStatus(wt) });
+    return out({ worktree: wt, branch, base, reused: true, repo_path: main, plan_status_dir: linkPlanStatus(wt), ...(planStatusError ? { plan_status_error: planStatusError } : {}) });
   }
 
   if (!base) base = defaultBase(main);
@@ -221,7 +224,7 @@ cmds["wt-add"] = ({ opt }) => {
   if (!r.ok) fail("worktree 생성 실패", { detail: r.err });
   git(["config", `branch.${branch}.gh-merge-base`, base], wt);
   graftRefresh(wt, "worktree-create");
-  out({ worktree: wt, branch, base, reused: false, repo_path: main, plan_status_dir: linkPlanStatus(wt) });
+  out({ worktree: wt, branch, base, reused: false, repo_path: main, plan_status_dir: linkPlanStatus(wt), ...(planStatusError ? { plan_status_error: planStatusError } : {}) });
 };
 
 // ---- handoff ----

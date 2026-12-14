@@ -1094,5 +1094,82 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.ok(seen.every((b) => b === '7-feat'), '기록된 브랜치의 PR 만 조회한다: ' + seen.join(','));
 }
 
+// 5라운드 리뷰: 오래전 등록·최근 병합 기록 보존, 잘못된 base_branch, detached HEAD, mergedAt 누락, 예전 형식 기록
+{
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const imp = await import('./lib/plan-status-import.mjs');
+  const store = path.join(temporary, 'r5-store');
+  const repo = path.join(temporary, 'r5-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const mk = (name, branch) => {
+    const wt = path.join(temporary, name);
+    git(repo, 'worktree', 'add', '-q', '-b', branch, wt);
+    mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+    writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n' + name + '\n\n## 범위\n\n1. 하나\n');
+    return wt;
+  };
+  const keyOf = (wt) => 'r5-repo/' + path.basename(wt);
+  const find = (opts = {}) => (k) => ps.listTasks(store, opts).find((x) => x.key === k);
+  const now = new Date();
+  const longAgo = new Date(now.getTime() - 40 * 86400000);
+
+  // 40일 전에 등록한 작업을 오늘 병합하고 worktree 를 지워도 prune 이 바로 고르지 않는다
+  const old = mk('r5-old', '9-old');
+  imp.importWorktree(old, { store, pullRequest: () => null, now: longAgo });
+  git(repo, 'worktree', 'remove', '--force', old);
+  const merged = () => ({ number: 9, state: 'MERGED', createdAt: new Date(now.getTime() - 3600000).toISOString(), mergedAt: new Date(now.getTime() - 600000).toISOString() });
+  rmSync(path.join(store, keyOf(old), 'pr-cache.json'), { force: true });
+  const oldTask = find({ pullRequest: merged, now })(keyOf(old));
+  assert.equal(oldTask.lifecycle, '종료');
+  assert.ok(oldTask.last_activity && new Date(oldTask.last_activity) > new Date(now.getTime() - 86400000), '병합 시각을 활동으로 본다: ' + oldTask.last_activity);
+  assert.deepEqual(ps.prune(store, { days: 30, now, pullRequest: merged }).map((x) => x.key).filter((k) => k === keyOf(old)), [], '최근 병합 기록은 고르지 않는다');
+
+  // mergedAt 이 null 이면 리뷰 종료는 PR 생성 시각
+  const nul = mk('r5-null', '10-null');
+  const prAt = new Date(now.getTime() - 7200000).toISOString();
+  const nullMerged = () => ({ number: 10, state: 'MERGED', createdAt: prAt, mergedAt: null });
+  imp.importWorktree(nul, { store, pullRequest: nullMerged, now });
+  const review = find({ pullRequest: nullMerged, now: new Date(now.getTime() + 10000) })(keyOf(nul)).steps.find((s) => s.id === 'review');
+  assert.equal(review.state, 'DONE'); assert.equal(review.finished_at, prAt, '1970 년이 아니다');
+
+  // handoff 의 base_branch 가 문자열이 아니어도 목록은 멈추지 않는다
+  const bad = mk('r5-bad', '11-bad');
+  imp.importWorktree(bad, { store, pullRequest: () => null, now });
+  writeFileSync(path.join(bad, 'tmp/story-handoff.json'), JSON.stringify({ story: { base_branch: { toString: null } }, tasks: [{ branch: '11-bad', base_branch: { toString: null } }] }));
+  assert.ok(find({ pullRequest: () => null, now: new Date(now.getTime() + 20000) })(keyOf(bad)), '목록에 보인다');
+
+  // 같은 경로를 detached HEAD 로 다시 쓰면 이 기록의 worktree 가 아니다
+  const det = mk('r5-det', '12-det');
+  imp.importWorktree(det, { store, pullRequest: () => null, now });
+  git(repo, 'worktree', 'remove', '--force', det);
+  git(repo, 'worktree', 'add', '-q', '--detach', det, 'main');
+  mkdirSync(path.join(det, 'tmp'), { recursive: true });
+  writeFileSync(path.join(det, 'tmp/current-plan.md'), '## 의도\n\n분리됨\n\n## 범위\n\n1. 가\n');
+  const detTask = find({ pullRequest: () => null, now: new Date(now.getTime() + 30000) })(keyOf(det));
+  assert.equal(detTask.alive, false); assert.notEqual(detTask.intent, '분리됨');
+
+  // 추적 파일 변경은 미추적 tmp/ 산출물이 많아도 센다
+  const dirty = mk('r5-dirty', '13-dirty');
+  imp.importWorktree(dirty, { store, pullRequest: () => null, now });
+  writeFileSync(path.join(dirty, 'f'), 'changed');
+  for (let i = 0; i < 50; i++) writeFileSync(path.join(dirty, 'tmp', 'out-' + i + '.txt'), 'x');
+  assert.match(find({ pullRequest: () => null, now: new Date(now.getTime() + 40000) })(keyOf(dirty)).phase, /구현 중/);
+
+  // 예전 형식 기록(Plan·상태 저장)은 worktree 가 사라지면 저장된 Plan 을 보여 준다
+  const legacy = mk('r5-legacy', '14-legacy');
+  imp.importWorktree(legacy, { store, pullRequest: () => null, now });
+  const ldir = path.join(store, keyOf(legacy));
+  const lmeta = JSON.parse(readFileSync(path.join(ldir, 'meta.json'), 'utf8'));
+  rmSync(path.join(ldir, 'meta.json'));
+  ps.initPlan(ldir, { ...base, intent: '저장된 의도' });
+  writeFileSync(path.join(ldir, 'meta.json'), JSON.stringify(lmeta));
+  git(repo, 'worktree', 'remove', '--force', legacy);
+  const lt = find({ pullRequest: () => null, now: new Date(now.getTime() + 50000) })(keyOf(legacy));
+  assert.equal(lt.intent, '저장된 의도'); assert.equal(lt.source, 'imported'); assert.equal(lt.alive, false);
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');

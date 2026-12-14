@@ -10,7 +10,10 @@ import * as ps from './plan-status.mjs';
 const MAX_RANGE_STEPS = 8;
 export const PR_CACHE_MS = 60000; // PR 조회(gh) 결과를 기록 디렉터리의 pr-cache.json 에 1분 둔다
 const DERIVE_MEMO_MS = 5000; // 같은 프로세스(TUI 1초 갱신)에서 git 조회를 5초에 한 번으로 줄인다
-const run = (cmd, args, cwd) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' }); return r.status === 0 ? (r.stdout || '').trim() : null; };
+export const GH_TIMEOUT_MS = 5000; // gh 가 응답하지 않아도 목록·TUI 가 오래 멈추지 않게 PR 조회를 5초에 끊는다
+const run = (cmd, args, cwd, timeout) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout } : {}) }); return r.status === 0 ? (r.stdout || '').trim() : null; };
+const exitCode = (cmd, args, cwd) => spawnSync(cmd, args, { cwd, stdio: 'ignore' }).status;
+const validDate = (v) => { if (typeof v !== 'string' || !v) return null; const d = new Date(v); return Number.isFinite(d.getTime()) ? d : null; };
 const mtime = (file) => { try { return fs.statSync(file).mtime; } catch { return null; } };
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const readText = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
@@ -29,7 +32,7 @@ export function parsePlanDoc(doc) {
 
 // 기본 PR 조회: gh 가 있으면 브랜치의 가장 최근 PR. 없거나 실패하면 null
 export function ghPullRequest(cwd, branch) {
-  const out = run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,createdAt,mergedAt'], cwd);
+  const out = run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,createdAt,mergedAt'], cwd, GH_TIMEOUT_MS);
   try { return out ? JSON.parse(out)[0] || null : null; } catch { return null; }
 }
 
@@ -86,7 +89,8 @@ function derive(dir, meta, { now, store, pullRequest }) {
   const recorded = text(meta.branch) || '';
   const exists = !!worktree && fs.existsSync(worktree);
   const current = exists ? ps.currentBranch(worktree) : '';
-  const alive = exists && !(recorded && current && current !== recorded);
+  // 브랜치가 기록돼 있으면 지금 브랜치가 정확히 같을 때만(detached HEAD 포함 다른 경우는 모두 아님) 이 기록의 worktree 로 본다
+  const alive = exists && (!recorded || current === recorded);
   const tmp = (name) => (alive ? path.join(worktree, 'tmp', name) : null);
   const branch = (alive ? current : '') || recorded;
   const planDoc = tmp('current-plan.md');
@@ -96,11 +100,11 @@ function derive(dir, meta, { now, store, pullRequest }) {
   const tasks = Array.isArray(handoff?.tasks) ? handoff.tasks : [];
   const task = tasks.find((t) => t?.branch === branch) || tasks[0] || null;
   // base 는 worktree 안의 파일에서 온 값이라 옵션으로 읽히지 않게 커밋으로 먼저 확인한다
-  const baseName = String(task?.base_branch || handoff?.story?.base_branch || '').trim();
+  const baseName = text(task?.base_branch) || text(handoff?.story?.base_branch) || '';
   const base = alive && baseName && !baseName.startsWith('-') ? run('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseName + '^{commit}'], worktree) : null;
   const ahead = base ? Number(run('git', ['rev-list', '--count', base + '..HEAD'], worktree) || 0) : 0;
-  // 추적 파일 변경은 경로와 관계없이 세고, 미추적 파일은 tmp/ 아래 워크플로 산출물(Plan 문서·handoff·검증 스냅샷)을 뺀다
-  const dirty = alive ? (run('git', ['status', '--porcelain', '--untracked-files=all'], worktree) || '').split('\n').filter((l) => l && !(l.startsWith('?? ') && l.slice(3).replace(/^"/, '').startsWith('tmp/'))).length : 0;
+  // 추적 파일 변경은 경로와 관계없이 보고(diff-index 종료 코드로 유무만), 미추적 파일은 tmp/ 아래 워크플로 산출물(Plan 문서·handoff·검증 스냅샷)을 git 경로 지정에서 뺀다
+  const dirty = alive && (exitCode('git', ['diff-index', '--quiet', 'HEAD', '--'], worktree) === 1 || !!run('git', ['ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude)tmp/'], worktree));
 
   const steps = [{ id: 'plan', title: 'Plan 작성' }];
   const rangeIds = ranges.length ? ranges.map((_, i) => 'r' + (i + 1)) : ['impl'];
@@ -146,7 +150,9 @@ function derive(dir, meta, { now, store, pullRequest }) {
     if (pr.state === 'CLOSED') phase = 'PR #' + pr.number + ' 닫힘(병합 안 됨)';
     else {
       tr('review', 'IN_PROGRESS', prAt); phase = 'PR #' + pr.number + ' 리뷰 반영 중';
-      if (pr.state === 'MERGED') { tr('review', 'DONE', earliest(new Date(pr.mergedAt)) || prAt); phase = 'PR #' + pr.number + ' 병합됨'; }
+      // 병합 시각이 비었거나 PR 생성보다 이르면 PR 생성 시각으로 본다
+      const mergedAt = validDate(pr.mergedAt);
+      if (pr.state === 'MERGED') { tr('review', 'DONE', mergedAt && mergedAt >= prAt ? mergedAt : prAt); phase = 'PR #' + pr.number + ' 병합됨'; }
     }
   }
   const story = text(handoff?.story?.title);
@@ -158,5 +164,9 @@ function derive(dir, meta, { now, store, pullRequest }) {
     task: issueUrl ? { issue_url: issueUrl, ...(text(task?.name) ? { title: text(task.name) } : {}) } : {},
     steps: steps.map((s) => ({ id: s.id, title: s.title, depends_on: s.depends_on || [], ...(s.detail ? { detail: s.detail } : {}) })),
   };
-  return { plan, merged, phase, alive };
+  // 마지막 활동 시각: 관찰한 파일 수정·커밋·PR 생성·병합 시각 중 가장 늦은 것(prune 이 등록 시각 대신 쓴다)
+  const lastCommit = alive ? validDate(run('git', ['log', '-1', '--format=%cI'], worktree)) : null;
+  const observed = [planDoc ? mtime(planDoc) : null, snapshot ? mtime(snapshot) : null, handoffMd ? mtime(handoffMd) : null, lastCommit, prAt, pr?.state === 'MERGED' ? validDate(pr.mergedAt) : null].filter((d) => d && Number.isFinite(d.getTime()) && d <= now);
+  const lastEvent = observed.length ? new Date(Math.max(...observed.map((d) => d.getTime()))).toISOString() : null;
+  return { plan, merged, phase, alive, lastEvent };
 }
