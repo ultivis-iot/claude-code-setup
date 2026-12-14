@@ -81,7 +81,7 @@ else
 fi
 
 check_file "$WORKFLOW_ROOT/scripts/validation-gate.mjs"
-for node_script in ult-notion.mjs ult-flow.mjs graft.mjs lib/notion.mjs review-cycle-ralph-loop.mjs review-findings.mjs review-metrics.mjs merge-brief.mjs install-settings.mjs plan-status.mjs lib/plan-status.mjs lib/plan-status-tui.mjs; do
+for node_script in ult-notion.mjs ult-flow.mjs graft.mjs lib/notion.mjs review-cycle-ralph-loop.mjs review-findings.mjs review-metrics.mjs merge-brief.mjs install-settings.mjs plan-status.mjs lib/plan-status.mjs lib/plan-status-tui.mjs lib/plan-status-import.mjs; do
     check_file "$WORKFLOW_ROOT/scripts/$node_script"
     node --check "$WORKFLOW_ROOT/scripts/$node_script"
 done

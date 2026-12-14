@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ps from './lib/plan-status.mjs';
 import { runTui } from './lib/plan-status-tui.mjs';
+import { importWorktree } from './lib/plan-status-import.mjs';
 
 const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트는 node <설치 루트>/scripts/plan-status.mjs)
 
@@ -13,6 +14,8 @@ const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트
   list [--json]                            모든 Task 한 줄 요약
   show [--json]                            현재 worktree Task 의 트리·주의 필요 항목
   tui [--once]                             명령 없음과 같음 (--once: 한 화면만 출력)
+  import [worktree 경로...]                wbs 기록 없이 이미 진행 중인 worktree 를 Plan 문서·git·PR 로 추정해 등록
+                                           (경로 없으면 현재 디렉터리, 다시 실행하면 갱신, 직접 등록한 기록은 건드리지 않음)
   prune [--days 30] [--include-stopped] [--yes]
                                            끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
 
@@ -150,6 +153,16 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         for (const p of picked) io.out(ps.clean((options.yes ? '삭제: ' : '대상: ') + p.lifecycle + '  ' + p.key + '  마지막 활동 ' + (p.last_activity || '-')));
         if (!options.yes) io.out('지우려면 --yes 를 붙여 다시 실행하세요');
         return 0;
+      }
+      case 'import': {
+        const targets = positional.slice(1).length ? positional.slice(1) : [process.cwd()];
+        let failed = 0;
+        for (const target of targets) {
+          let r;
+          try { r = importWorktree(target, { store: ps.storeRoot() }); } catch (e) { failed++; io.err(ps.clean('오류: ' + target + ': ' + e.message)); continue; }
+          io.out(ps.clean(r.skipped ? '건너뜀  ' + r.worktree + '  (' + r.skipped + ')' : '가져옴  ' + r.key + '  ' + r.phase));
+        }
+        return failed ? 1 : 0;
       }
       case 'list': {
         const tasks = ps.listTasks();

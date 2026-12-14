@@ -539,5 +539,80 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.ok(existsSync(fresh2));
 }
 
+// 가져오기(import): wbs 기록 없이 진행 중인 worktree 를 Plan 문서·git·PR 로 추정해 등록. worktree 에는 쓰지 않는다
+{
+  const imp = await import('./lib/plan-status-import.mjs');
+  const store = path.join(temporary, 'import-store');
+  const repo = path.join(temporary, 'import-repo');
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, '.gitignore'), 'tmp/\n'); writeFileSync(path.join(repo, 'f'), 'x');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const wt = path.join(temporary, 'import-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', '7-feature', wt);
+  const t = (m) => new Date(Date.UTC(2026, 0, 1, 9, m));
+  const doc = '# Plan\n\n## 의도\n장치 목록 API 를\nruntime 으로 옮긴다.\n\n둘째 문단\n\n## 범위\n1. 목록 라우트: GET\n2. 단건 라우트\n\n## 제외\n- 없음\n';
+  assert.deepEqual(imp.parsePlanDoc(doc), { intent: '장치 목록 API 를 runtime 으로 옮긴다.', ranges: ['목록 라우트: GET', '단건 라우트'] });
+  assert.deepEqual(imp.parsePlanDoc('## 범위\n- 가\n- 나\n').ranges, ['가', '나'], '번호 목록이 없으면 글머리표');
+  const noPr = () => null;
+  assert.match(imp.importWorktree(wt, { store, pullRequest: noPr }).skipped, /current-plan/);
+  assert.match(imp.importWorktree(repo, { store, pullRequest: noPr }).skipped, /메인 체크아웃/);
+  mkdirSync(path.join(wt, 'tmp'));
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), doc); utimesSync(path.join(wt, 'tmp/current-plan.md'), t(10), t(10));
+  writeFileSync(path.join(wt, 'tmp/story-handoff.json'), JSON.stringify({ story: { title: '장치 API 이전', base_branch: 'main' }, tasks: [{ branch: '7-feature', base_branch: 'main', issue_url: 'https://example.invalid/o/r/issues/7', name: '장치 목록' }] }));
+  writeFileSync(path.join(wt, 'tmp/story-handoff.md'), '#'); utimesSync(path.join(wt, 'tmp/story-handoff.md'), t(0), t(0));
+  const key = path.join(store, 'import-repo', 'import-wt');
+  const steps = () => Object.fromEntries(ps.analyze(key, { now: t(200) }).steps.map((s) => [s.id, s.state]));
+  // Plan 만 있으면 Plan 작성 중
+  let r = imp.importWorktree(wt, { store, pullRequest: noPr });
+  assert.equal(r.phase, 'Plan 작성 중');
+  assert.deepEqual(Object.keys(steps()), ['plan', 'r1', 'r2', 'verify', 'pr', 'review']);
+  assert.equal(steps().plan, 'IN_PROGRESS');
+  // 커밋이 있으면 첫 범위부터 구현 중
+  writeFileSync(path.join(wt, 'g'), 'y'); git(wt, 'add', '.'); git(wt, 'commit', '-qm', 'work');
+  r = imp.importWorktree(wt, { store, pullRequest: noPr });
+  assert.equal(r.phase, '구현 중');
+  assert.deepEqual(steps(), { plan: 'DONE', r1: 'IN_PROGRESS', r2: 'PENDING', verify: 'PENDING', pr: 'PENDING', review: 'PENDING' });
+  // 검증 스냅샷이 있으면 범위는 끝, 검증 중
+  writeFileSync(path.join(wt, 'tmp/validation-snapshot.json'), '{}'); utimesSync(path.join(wt, 'tmp/validation-snapshot.json'), t(50), t(50));
+  r = imp.importWorktree(wt, { store, pullRequest: noPr });
+  assert.equal(r.phase, '검증 중');
+  assert.equal(steps().r2, 'DONE');
+  assert.equal(steps().verify, 'IN_PROGRESS');
+  // PR 이 있으면 리뷰 반영 중, 병합되면 끝
+  r = imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'OPEN', createdAt: t(60).toISOString() }) });
+  assert.equal(r.phase, 'PR #12 리뷰 반영 중');
+  assert.deepEqual(steps(), { plan: 'DONE', r1: 'DONE', r2: 'DONE', verify: 'DONE', pr: 'DONE', review: 'IN_PROGRESS' });
+  r = imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'MERGED', createdAt: t(60).toISOString(), mergedAt: t(90).toISOString() }) });
+  assert.equal(r.phase, 'PR #12 병합됨');
+  const info = ps.analyze(key, { now: t(200) });
+  assert.equal(info.story, '장치 API 이전');
+  assert.equal(info.task.issue_url, 'https://example.invalid/o/r/issues/7');
+  const meta = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
+  assert.equal(meta.source, 'imported');
+  assert.equal(meta.activity_source, 'files');
+  assert.equal(ps.planFiles(key).length, 1, '다시 가져오면 기록을 새로 만든다(개정을 쌓지 않음)');
+  assert.equal(existsSync(path.join(wt, 'tmp/plan-status')), false, 'worktree 에는 링크를 만들지 않는다');
+  assert.equal(git(wt, 'status', '--porcelain'), '', 'worktree 파일을 바꾸지 않는다');
+  // 에이전트가 직접 등록한 기록은 덮어쓰지 않는다
+  const own = path.join(temporary, 'import-wt2');
+  git(repo, 'worktree', 'add', '-q', '-b', 'own', own);
+  mkdirSync(path.join(own, 'tmp')); writeFileSync(path.join(own, 'tmp/current-plan.md'), doc);
+  ps.link(own, { store }); ps.initPlan(path.join(own, 'tmp/plan-status'), base);
+  assert.match(imp.importWorktree(own, { store, pullRequest: noPr }).skipped, /직접 등록/);
+  assert.deepEqual(ps.currentPlan(path.join(store, 'import-repo', 'import-wt2')).steps.map((s) => s.id), ['s1', 's2', 's3']);
+  // CLI: 여러 경로, 건너뜀 표시. gh 가 없는 PATH 에서도 동작한다
+  const out = spawnSync(process.execPath, [cli, 'import', wt, own, repo], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, PATH: path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin' } });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /가져옴 {2}import-repo\/import-wt {2}검증 중/);
+  assert.match(out.stdout, /건너뜀 {2}.*import-wt2 {2}\(에이전트가 직접 등록한 기록이 있음\)/);
+  assert.match(out.stdout, /건너뜀 {2}.*import-repo {2}\(메인 체크아웃/);
+  const missing = spawnSync(process.execPath, [cli, 'import', path.join(temporary, 'no-such-dir')], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /오류: /);
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');
