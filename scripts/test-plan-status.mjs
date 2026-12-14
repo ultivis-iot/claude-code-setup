@@ -450,6 +450,26 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     assert.deepEqual(plan.get('b').segs.map((x) => x[2]), ['run', 'rest']);
     assert.equal(plan.get('c').segs[0][0], at(25).getTime());
     assert.equal(plan.get('c').segs[0][1], at(55).getTime());
+    // est_minutes 가 없으면 같은 Task 에서 끝난 Step(2개 이상)의 실제 소요 시간 중앙값을 쓴다
+    const learnedPlan = tui.schedule([
+      { id: 'a', state: 'DONE', started_at: at(0).toISOString(), finished_at: at(10).toISOString(), depends_on: [] },
+      { id: 'b', state: 'DONE', started_at: at(10).toISOString(), finished_at: at(16).toISOString(), depends_on: [] },
+      { id: 'c', state: 'PENDING', depends_on: [] },
+      { id: 'd', state: 'PENDING', est_minutes: 3, depends_on: [] },
+    ], at(20).getTime());
+    assert.equal((learnedPlan.get('c').segs[0][1] - learnedPlan.get('c').segs[0][0]) / 60000, 8, '중앙값 (10+6)/2');
+    assert.equal((learnedPlan.get('d').segs[0][1] - learnedPlan.get('d').segs[0][0]) / 60000, 3, 'est_minutes 가 먼저');
+    // 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값으로 남은 예상을 보정한다(예상을 길게 잡는 경우)
+    const ratioSteps = [
+      { id: 'a', state: 'DONE', est_minutes: 40, started_at: at(0).toISOString(), finished_at: at(10).toISOString(), depends_on: [] },
+      { id: 'b', state: 'DONE', est_minutes: 20, started_at: at(10).toISOString(), finished_at: at(15).toISOString(), depends_on: [] },
+      { id: 'c', state: 'PENDING', est_minutes: 60, depends_on: [] },
+    ];
+    assert.equal(tui.estimateRatio(ratioSteps), 0.25);
+    const rp = tui.schedule(ratioSteps, at(20).getTime()).get('c').segs[0];
+    assert.equal((rp[1] - rp[0]) / 60000, 15, '60분 × 0.25');
+    assert.equal(tui.estimateRatio(ratioSteps.slice(1)), 1, '1개로는 보정하지 않는다');
+    assert.equal(tui.medianMinutes([{ state: 'DONE', started_at: at(0).toISOString(), finished_at: at(4).toISOString() }]), null, '1개로는 추정하지 않는다');
     // 색이 없어도 표 화면의 선택 행은 › 로 보인다
     const tbl = tui.initState({ mode: 'table' });
     assert.match(tui.render(tasks, tbl, opts).join('\n'), /\n›/);

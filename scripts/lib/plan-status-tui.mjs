@@ -286,17 +286,33 @@ function detailScreen(task, step, width, now) {
 
 // ---- 간트 ----
 // 시간축 막대: 완료는 시작~완료, 진행 중은 시작~지금(+남은 예상), 막힘은 막힌 시각부터 지금까지 빨강.
-// 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간(est_minutes, 없으면 30분)만큼 예정으로 그린다.
+// 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간만큼 예정으로 그린다.
+// 예상 시간은 est_minutes → 같은 Task 에서 끝난 Step 2개 이상의 실제 소요 시간 중앙값 → 30분 순으로 정한다.
+// 에이전트는 예상을 길게 잡는 경향이 있어, 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값을 남은 Step 의 est_minutes 에 곱한다.
+// (장시간 판정은 이 추정값을 쓰지 않고 est_minutes 와 설정 기준만 쓴다)
 export const SCALES = [1, 5, 15, 60, 240, 1440];
 const DEFAULT_EST = 30;
 const MIN = 60000;
+export function medianMinutes(steps) {
+  const done = steps.filter((s) => s.state === 'DONE' && s.started_at && s.finished_at).map((s) => (new Date(s.finished_at) - new Date(s.started_at)) / MIN).sort((a, b) => a - b);
+  if (done.length < 2) return null;
+  const mid = Math.floor(done.length / 2);
+  return Math.max(1, Math.round(done.length % 2 ? done[mid] : (done[mid - 1] + done[mid]) / 2));
+}
+const median = (xs) => { const v = [...xs].sort((a, b) => a - b); const mid = Math.floor(v.length / 2); return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2; };
+export function estimateRatio(steps) {
+  const r = steps.filter((s) => s.state === 'DONE' && s.est_minutes && s.started_at && s.finished_at).map((s) => (new Date(s.finished_at) - new Date(s.started_at)) / MIN / s.est_minutes);
+  return r.length < 2 ? 1 : Math.min(10, Math.max(0.1, median(r)));
+}
 export function schedule(steps, now) {
   const byId = new Map(steps.map((s) => [s.id, s])); const end = new Map(); const out = new Map();
   const t = (iso) => new Date(iso).getTime();
+  const learned = medianMinutes(steps);
+  const ratio = estimateRatio(steps);
   const plan = (s, seen = new Set()) => {
     if (out.has(s.id)) return out.get(s.id);
     if (seen.has(s.id)) return { segs: [], end: now }; seen.add(s.id);
-    const est = (s.est_minutes || DEFAULT_EST) * MIN; const segs = [];
+    const est = (s.est_minutes ? s.est_minutes * ratio : learned || DEFAULT_EST) * MIN; const segs = [];
     if (s.state === 'DONE' && s.started_at) segs.push([t(s.started_at), t(s.finished_at), 'done']);
     else if (s.state === 'IN_PROGRESS' && s.started_at) { segs.push([t(s.started_at), now, 'run']); if (t(s.started_at) + est > now) segs.push([now, t(s.started_at) + est, 'rest']); }
     else if ((s.state === 'BLOCKED' || s.state === 'FAILED') && s.started_at) { const since = s.blocker ? t(s.blocker.since) : now; segs.push([t(s.started_at), since, 'run'], [since, now, 'stop']); }
