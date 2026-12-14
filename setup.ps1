@@ -291,6 +291,17 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
     } else {
         Write-Host "   settings.json을 갱신하지 못했습니다. PostToolUse(ExitPlanMode) hook을 수동으로 설정하세요: node ~/.claude/hooks/copy-plan-on-accept.mjs" -ForegroundColor Yellow
     }
+    # plan-status 활동 기록 hook (tmp/plan-status 가 없는 곳에서는 아무것도 하지 않음)
+    try {
+        $PlanHookResult = (& node (Join-Path $ScriptDir "scripts\install-settings.mjs") $SettingsFile "--ensure-hook" "PostToolUse" "*" "node ~/.claude/scripts/plan-status.mjs touch" 2>&1 | Out-String).Trim()
+    } catch {
+        $PlanHookResult = "error"
+    }
+    if ($PlanHookResult -eq "hook-added") {
+        Write-Host "   settings.json에 plan-status 활동 hook 추가" -ForegroundColor Green
+    } elseif ($PlanHookResult -ne "hook-present") {
+        Write-Host "   plan-status 활동 hook 을 넣지 못했습니다. PostToolUse(*) hook을 수동으로 설정하세요: node ~/.claude/scripts/plan-status.mjs touch" -ForegroundColor Yellow
+    }
 } else {
     Write-Host "   Node.js가 없어 settings.json 갱신을 건너뜁니다." -ForegroundColor Yellow
 }

@@ -385,8 +385,14 @@ wr() {
 
     git -C "$main_repo" worktree remove "$wtpath"
     echo "✅ 삭제: $wtname"
+    echo "ℹ️  Plan 진행 기록은 ${PLAN_STATUS_STORE:-${XDG_DATA_HOME:-$HOME/.local/share}/plan-status} 에 남아 있습니다 (wbs list 로 확인)"
     wt
 }
+
+# wbs: Plan 진행 상태 CLI (docs/references/plan-status.md). 인자 없이 실행하면 TUI.
+# plan-status 는 같은 명령의 긴 이름이다.
+wbs() { node "$WORKFLOW_SCRIPTS_DIR/plan-status.mjs" "$@"; }
+plan-status() { wbs "$@"; }
 
 # ============================================================
 # Claude Code 세션
@@ -920,4 +926,4 @@ OVERRIDE
 
 # ============================================================
 alias ult-init='ult_init'
-echo "✅ Ultivis dev 명령어 로드 (wt, wa, wr, dw, cc, ccs, cca, ult-init)"
+echo "✅ Ultivis dev 명령어 로드 (wt, wa, wr, dw, cc, ccs, cca, ult-init, wbs)"

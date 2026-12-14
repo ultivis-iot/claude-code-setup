@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plan-status.schema.json",
+  "title": "Plan Status v1",
+  "description": "status/<agent>.json. 에이전트별 파일이라 병렬 에이전트가 서로 덮어쓰지 않는다. CLI 로만 갱신한다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "agent_id",
+    "steps",
+    "events"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "agent_id": {
+      "type": "string"
+    },
+    "steps": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/event"
+      }
+    }
+  },
+  "$defs": {
+    "state": {
+      "enum": [
+        "PENDING",
+        "IN_PROGRESS",
+        "DONE",
+        "BLOCKED",
+        "FAILED"
+      ]
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "started_at",
+        "updated_at",
+        "attempts"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "같은 기록 안의 상태 기록 순번. 잠금 안에서 1씩 늘린다. 담당 파일이 여러 개일 때 최신 기록을 고르는 기준이고, 없으면 updated_at 을 쓴다"
+        },
+        "finished_at": {
+          "type": "string",
+          "description": "DONE 전이 시각. 경과 시간 계산에 쓴다"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "note": {
+          "type": "string"
+        },
+        "blocker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "reason",
+            "since"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "decision",
+                "dependency",
+                "external",
+                "error"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "since": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "step",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/state"
+        },
+        "to": {
+          "$ref": "#/$defs/state"
+        },
+        "type": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "description": "step note 를 담당이 아닌 에이전트가 남겼을 때 그 이름"
+        }
+      }
+    }
+  }
+}

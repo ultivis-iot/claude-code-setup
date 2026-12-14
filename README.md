@@ -300,7 +300,7 @@ Claude 토큰을 아끼려고 `/commit-and-verify` 의 검증 5개를 Kiro(`clau
 
 ### Hook·스크립트 런타임
 
-Claude Code hook(`copy-plan-on-accept.mjs`, `security-reminder.mjs`)과 worktree·Graft·review-cycle 보조 스크립트도 Node.js 20 이상만 있으면 동작하며 bash·jq·python3이 필요하지 않습니다. `~/.claude/settings.json`의 hook 명령은 `node ~/.claude/hooks/copy-plan-on-accept.mjs`이고, 예전 `~/.claude/hooks/copy-plan-on-accept.sh` 를 가리키던 기존 설정은 `setup.sh --update`/`setup.ps1 -Update`가 자동으로 새 명령으로 바꿉니다(다른 사용자 hook은 그대로 둠). 저장소에 Git hook을 설치해 둔 경우에는 `hooks/install-hooks.sh`를 다시 실행하면 `post-merge`가 새 방식으로 바뀝니다. 다시 실행하지 않아도 예전 hook은 그대로 동작합니다. `/review-cycle`이 쓰는 ralph-loop 플러그인의 `setup-ralph-loop.sh`는 플러그인 소유의 bash 스크립트라 Windows에서는 Git for Windows(bash)가 필요합니다.
+Claude Code hook(`copy-plan-on-accept.mjs`, `security-reminder.mjs`)과 worktree·Graft·review-cycle 보조 스크립트도 Node.js 20 이상만 있으면 동작하며 bash·jq·python3이 필요하지 않습니다. `~/.claude/settings.json`의 hook 명령은 `node ~/.claude/hooks/copy-plan-on-accept.mjs`(Plan 승인)와 `node ~/.claude/scripts/plan-status.mjs touch`(Plan 진행 상태의 활동 기록, `PostToolUse` 전체, `tmp/plan-status` 가 없는 곳에서는 아무것도 하지 않음)이고, 예전 `~/.claude/hooks/copy-plan-on-accept.sh` 를 가리키던 기존 설정은 `setup.sh --update`/`setup.ps1 -Update`가 자동으로 새 명령으로 바꿉니다(다른 사용자 hook은 그대로 둠). 저장소에 Git hook을 설치해 둔 경우에는 `hooks/install-hooks.sh`를 다시 실행하면 `post-merge`가 새 방식으로 바뀝니다. 다시 실행하지 않아도 예전 hook은 그대로 동작합니다. `/review-cycle`이 쓰는 ralph-loop 플러그인의 `setup-ralph-loop.sh`는 플러그인 소유의 bash 스크립트라 Windows에서는 Git for Windows(bash)가 필요합니다.
 
 ### Notion 토큰
 
@@ -565,6 +565,7 @@ WORKTREE_ROOT="/your/path/to/worktrees"
 | `wa` | Worktree 추가 (원격 브랜치 선택 또는 새 브랜치) |
 | `wr` | Worktree 삭제 (복수 선택: `1,3,5` / `1-3` / `a`=merged 전체) |
 | `gw` | `git worktree list` 단축 |
+| `wbs` | Plan 진행 상태 TUI(간트·표). `wbs list`·`wbs show` 로 요약, `wbs import <worktree...>` 로 기록 없이 진행 중인 작업을 등록(진행 상태는 볼 때마다 Plan 문서·git·PR 로 추정) ([docs/references/plan-status.md](docs/references/plan-status.md)) |
 
 ### Claude Code 세션 명령어
 
