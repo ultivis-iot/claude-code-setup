@@ -571,16 +571,18 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
 // --once·파이프 출력은 한 번만 그리므로 조회를 병렬로 끝까지 기다린 뒤(상한 10초) 그린다(Promise 를 돌려준다).
 // store·pullRequest·now 는 테스트용 교체 지점이다.
 const TUI_PR_CONCURRENCY = 2;
-export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, store = ps.storeRoot(), pullRequest = ghPullRequest, now = () => new Date() } = {}) {
+export async function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, store = ps.storeRoot(), pullRequest = ghPullRequest, now = () => new Date() } = {}) {
   const state = initState();
   const tasksNow = () => ps.listTasks(store, { now: now() });
   const frame = (tasks = tasksNow()) => render(tasks, state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
   if (once || !stdin.isTTY || !stdout.isTTY) {
-    return refreshPullRequests(ps.prTargets(store, { now: now() }), { store, pullRequest, now: now() }).then(() => { stdout.write(frame().join('\n') + '\n'); });
+    await refreshPullRequests(ps.prTargets(store, { now: now() }), { store, pullRequest, now: now() });
+    stdout.write(frame().join('\n') + '\n');
+    return;
   }
   const draw = (tasks) => stdout.write('\x1b[H' + frame(tasks).join('\x1b[K\n') + '\x1b[K');
   let timer = null; let finished = false;
-  const lookups = createPrLookups({ store, pullRequest, concurrency: TUI_PR_CONCURRENCY, onSettled: () => { if (!finished) guard(draw)(); } });
+  const lookups = createPrLookups({ store, pullRequest, concurrency: TUI_PR_CONCURRENCY, onSettled: (_target, done) => { if (done && !finished) guard(draw)(); } });
   const refresh = () => { const at = now(); lookups.schedule(ps.prTargets(store, { now: at }), at); };
   // 종료와 오류 경로가 함께 쓰는 정리: 타이머·리스너·진행 중 조회를 풀고 raw 모드·커서·대체 화면을 되돌린다
   const finish = () => {

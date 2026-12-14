@@ -11,6 +11,8 @@ const MAX_RANGE_STEPS = 8;
 export const PR_CACHE_MS = 60000; // PR 조회(gh) 결과를 기록 디렉터리의 pr-cache.json 에 1분 둔다
 const DERIVE_MEMO_MS = 5000; // 같은 프로세스(TUI 1초 갱신)에서 git 조회를 5초에 한 번으로 줄인다
 export const GH_TIMEOUT_MS = 5000; // gh 한 건을 5초에 끊는다
+export const CLI_PR_CONCURRENCY = 4; // CLI 가 PR 을 동시에 조회하는 최대 건수
+export const PR_SKIP_MEMO_MS = 30000; // 조회를 실행하지 않은 대상(gh 대기·조회 위치 없음)은 조회기 안에서 30초 동안 다시 넣지 않는다
 export const PR_REFRESH_LIMIT_MS = 10000; // CLI(list·show·--once·prune·import)가 PR 조회 결과를 기다리는 전체 상한. 넘으면 남은 조회를 멈추고 캐시로 출력한다
 // 조회를 실행하지 않음(시간 초과 뒤 대기·중단). 실패가 아니라서 실패 기억(failed_at)을 남기지 않는다
 export const PR_SKIPPED = Symbol('pr-skipped');
@@ -132,16 +134,18 @@ function writeCache(dir, store, merge) {
   catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
 }
 // 기록의 마지막 PR 확인 시각(성공·실패 중 늦은 것, ms). 없으면 0. 오래된 Task 부터 조회하는 데 쓴다
-export function prCheckedAt(dir) {
-  const c = readCache(dir);
+export function prCheckedAt(dir, cached = readCache(dir)) {
+  const c = cached;
   return c ? Math.max(0, time(c.at), time(c.failed_at)) : 0;
 }
+// 조회가 끝난 시각을 기록하므로 같은 now 로 판정하면 캐시 시각이 now 보다 조금 늦을 수 있다. 1분 미만의 미래는 방금 조회한 것으로 본다
+const ageFresh = (age) => age > -PR_CACHE_MS && age < PR_CACHE_MS;
 // 캐시만 읽는다(gh 를 부르지 않음). known: 성공한 적이 있음, fresh: 만료 전(1분) 성공 결과
 export function prState(dir, branch, now = new Date()) {
   const last = successOf(readCache(dir), branch);
   if (!last) return { pr: null, known: false, fresh: false };
   const age = now - new Date(last.at);
-  return { pr: last.pr, known: true, fresh: age >= 0 && age < PR_CACHE_MS };
+  return { pr: last.pr, known: true, fresh: ageFresh(age) };
 }
 
 // ---- PR 조회 대상과 비동기 조회 ----
@@ -150,18 +154,19 @@ export function prState(dir, branch, now = new Date()) {
 // 실패 기억의 범위(failed_cwd)는 조회 위치 후보(worktree, 없으면 repo)다. 그래서 worktree 가 사라지면 다시 조회한다.
 const scopeOf = (t) => t.worktree || t.repo || null;
 // 지금 조회할 차례인지(캐시만 본다): 브랜치·조회 위치가 있고, 만료 전 성공도 1분 안의 실패 기억(같은 범위)도 없음
-export function prDue(t, now = new Date()) {
+export function prDue(t, now = new Date(), cached = readCache(t?.dir)) {
   if (!t || !t.branch || !scopeOf(t)) return false;
-  const cached = readCache(t.dir);
   const last = successOf(cached, t.branch);
   const age = last ? now - new Date(last.at) : NaN;
-  if (age >= 0 && age < PR_CACHE_MS) return false;
+  if (ageFresh(age)) return false;
   const failedAge = cached && cached.branch === t.branch && cached.failed_cwd === scopeOf(t) && validDate(cached.failed_at) ? now - new Date(cached.failed_at) : NaN;
   return !(failedAge >= 0 && failedAge < PR_CACHE_MS);
 }
 // 대상 하나를 조회해 캐시에 쓴다. 조회했으면(성공·실패) true, 실행하지 않았으면 false
 export async function lookupPullRequest(t, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest, signal } = {}) {
+  // 줄에서 기다리는 동안 다른 조회·프로세스가 캐시를 갱신했을 수 있어 실행 직전에 다시 확인한다
   if (!prDue(t, now)) return false;
+  const startedAt = Date.now();
   let cwd = t.repo;
   if (t.worktree) cwd = !t.repo || await sameRepoAsync(t.worktree, t.repo, signal) ? t.worktree : t.fallback ? t.repo : null;
   if (!cwd || signal?.aborted) return false;
@@ -170,7 +175,8 @@ export async function lookupPullRequest(t, { now = new Date(), store = ps.storeR
   if (pr === PR_SKIPPED || signal?.aborted) return false;
   // 쓸 수 없는 응답(번호·상태·생성 시각이 잘못됨)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
   if (pr !== null && pr !== undefined && !usablePullRequest(pr)) pr = undefined;
-  const at = now.toISOString();
+  // 조회가 끝난 시각(now 를 기준으로 걸린 시간만큼 뒤)을 기록한다. 느린 조회가 만료를 앞당기지 않는다
+  const at = new Date(now.getTime() + Math.max(0, Date.now() - startedAt)).toISOString();
   if (pr === undefined) writeCache(t.dir, store, (latest) => mergeFailure(latest, { branch: t.branch, failedAt: at, cwd: scopeOf(t) }));
   else writeCache(t.dir, store, (latest) => mergeSuccess(latest, { branch: t.branch, at, pr }));
   return true;
@@ -180,6 +186,7 @@ export async function lookupPullRequest(t, { now = new Date(), store = ps.storeR
 // idle() 은 줄과 진행 중 조회가 모두 끝나면 풀리는 Promise, close() 는 줄을 비우고 진행 중 조회를 중단한다.
 export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRequest, concurrency = 2, onSettled } = {}) {
   const controller = new AbortController();
+  const skipped = new Map(); // dir -> 이 시각(ms)까지 다시 넣지 않음. 파일에 쓰지 않는다
   const queue = []; const pending = new Set(); let running = 0; let waiters = [];
   const wake = () => { if (!running && !queue.length) { const w = waiters; waiters = []; w.forEach((f) => f()); } };
   const pump = () => {
@@ -188,14 +195,24 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
       running++;
       lookupPullRequest(target, { now, store, pullRequest, signal: controller.signal })
         .catch(() => false)
-        .then((done) => { if (!controller.signal.aborted) onSettled?.(target, done); })
+        .then((done) => {
+          if (controller.signal.aborted) return;
+          if (!done) skipped.set(target.dir, now.getTime() + PR_SKIP_MEMO_MS);
+          onSettled?.(target, done);
+        })
         .finally(() => { running--; pending.delete(target.dir); pump(); wake(); });
     }
     wake();
   };
   return {
     schedule(targets, now = new Date()) {
-      const due = targets.filter((t) => t && !pending.has(t.dir) && prDue(t, now)).map((t) => ({ t, checked: prCheckedAt(t.dir) })).sort((a, b) => a.checked - b.checked);
+      const due = [];
+      for (const t of targets) {
+        if (!t || pending.has(t.dir) || (skipped.get(t.dir) ?? 0) > now.getTime()) continue;
+        const cached = readCache(t.dir); // 한 틱에 한 번만 읽어 판정과 정렬이 함께 쓴다
+        if (prDue(t, now, cached)) due.push({ t, checked: prCheckedAt(t.dir, cached) });
+      }
+      due.sort((a, b) => a.checked - b.checked);
       for (const { t } of due) { pending.add(t.dir); queue.push({ target: t, now }); }
       pump();
       return due.length;
@@ -206,7 +223,7 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
   };
 }
 // CLI 용: 대상들을 병렬로 조회하고 모두 끝나거나 전체 상한(10초)이 지나면 돌아온다. 상한이 지나면 남은 조회는 중단한다(실패로 기억하지 않음)
-export async function refreshPullRequests(targets, { store = ps.storeRoot(), pullRequest = ghPullRequest, now = new Date(), concurrency = 4, limitMs = PR_REFRESH_LIMIT_MS } = {}) {
+export async function refreshPullRequests(targets, { store = ps.storeRoot(), pullRequest = ghPullRequest, now = new Date(), concurrency = CLI_PR_CONCURRENCY, limitMs = PR_REFRESH_LIMIT_MS } = {}) {
   const lookups = createPrLookups({ store, pullRequest, concurrency });
   if (!lookups.schedule(targets.filter(Boolean), now)) return;
   let timer;

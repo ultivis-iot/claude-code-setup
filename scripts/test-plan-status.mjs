@@ -692,10 +692,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   writeFileSync(path.join(wt, 'tmp/story-handoff.json'), JSON.stringify({ story: { title: '장치 API 이전', base_branch: 'main' }, tasks: [{ branch: '7-feature', base_branch: 'main', issue_url: 'https://example.invalid/o/r/issues/7', name: '장치 목록' }] }));
   writeFileSync(path.join(wt, 'tmp/story-handoff.md'), '#'); utimesSync(path.join(wt, 'tmp/story-handoff.md'), t(0), t(0));
   const key = path.join(store, 'import-repo', 'import-wt');
-  // 조회마다 시각을 1분씩 넘겨 프로세스 안 5초 메모와 1분 PR 캐시를 지나게 한다(캐시 자체는 아래에서 따로 확인)
+  // 조회마다 시각을 2분씩 넘겨(캐시 시각은 조회가 끝난 시각이라 1분 간격으로는 아직 만료 전일 수 있다) 프로세스 안 5초 메모와 1분 PR 캐시를 지나게 한다(캐시 자체는 아래에서 따로 확인)
   let clock = 200;
   let pr = noPr;
-  const look = () => ps.analyzeAsync(key, { now: t(clock += 1), store, pullRequest: pr });
+  const look = () => ps.analyzeAsync(key, { now: t(clock += 2), store, pullRequest: pr });
   const steps = (info) => Object.fromEntries(info.steps.map((s) => [s.id, s.state]));
   // 등록은 meta.json 만 쓴다. Plan 만 있으면 Plan 작성 중
   let r = await imp.importWorktree(wt, { store, pullRequest: noPr, now: t(100) });
@@ -974,7 +974,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const fakeOut = { isTTY: true, columns: 80, rows: 24, write: (s) => written.push(s), on() {}, off() {}, removeListener() {} };
   const previousStore = process.env.PLAN_STATUS_STORE;
   process.env.PLAN_STATUS_STORE = brokenStore;
-  try { assert.throws(() => tui.runTui({ stdin: fakeIn, stdout: fakeOut }), ps.PlanStatusError); }
+  try { await assert.rejects(() => tui.runTui({ stdin: fakeIn, stdout: fakeOut }), ps.PlanStatusError); }
   finally { if (previousStore === undefined) delete process.env.PLAN_STATUS_STORE; else process.env.PLAN_STATUS_STORE = previousStore; }
   assert.equal(modes[modes.length - 1], false, 'raw 모드를 끈다');
   assert.match(written.join(''), /\x1b\[\?25h\x1b\[\?1049l$/, '커서와 화면을 복구한다');
@@ -1541,6 +1541,44 @@ if (process.platform !== 'win32') {
     assert.equal(afterNull.pr.number, 41); assert.ok(afterNull.failed_at);
   }
 
+  // 비동기 전환 검증 지적 반영: CLI 상한, prune 의 hook 기록, 실행하지 않은 조회의 30초 기억
+  {
+    const limStore = path.join(temporary, 'limit-store');
+    const lim = Array.from({ length: 3 }, (_, i) => { const dir = path.join(limStore, 'repo', 'wt' + i); mkdirSync(dir, { recursive: true }); return { dir, branch: 'lim' + i, worktree: null, repo, fallback: true }; });
+    const startedLim = []; let aborted = 0;
+    const hanging = (_c, b, { signal }) => new Promise((resolve) => { startedLim.push(b); signal.addEventListener('abort', () => { aborted++; resolve(imp.PR_SKIPPED); }); });
+    const t0 = Date.now();
+    await imp.refreshPullRequests(lim, { store: limStore, pullRequest: hanging, now: nowT, concurrency: 1, limitMs: 100 });
+    assert.ok(Date.now() - t0 < 3000, '상한이 지나면 돌아온다');
+    assert.deepEqual(startedLim, ['lim0'], '상한 뒤 남은 조회는 시작하지 않는다');
+    assert.equal(aborted, 1, '진행 중 조회는 중단한다');
+    lim.forEach((x) => assert.equal(existsSync(path.join(x.dir, 'pr-cache.json')), false, '중단한 조회는 실패로 기억하지 않는다'));
+    // prune 은 hook 기록의 PR 을 조회하지 않는다(조회 함수 호출 기록)
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    const pruneCalls = [];
+    await ps.prune(store, { now: later(700000), pullRequest: (_c, b) => { pruneCalls.push(b); return null; } });
+    assert.equal(pruneCalls.includes('22-native'), false, 'prune 은 hook 기록을 조회하지 않는다');
+    // 조회를 실행하지 않은 Task 는 30초 동안 다시 조회하지 않고, 다시 그리게 하지도 않는다(done=false)
+    const skipStore = path.join(temporary, 'skip-store');
+    const sdir = path.join(skipStore, 'repo', 'wt');
+    mkdirSync(sdir, { recursive: true });
+    const starget = { dir: sdir, branch: 'skip', worktree: null, repo, fallback: true };
+    let skipCalls = 0; const dones = [];
+    const skipping = () => { skipCalls++; return imp.PR_SKIPPED; };
+    const sl = imp.createPrLookups({ store: skipStore, pullRequest: skipping, concurrency: 1, onSettled: (_t, done) => dones.push(done) });
+    assert.equal(sl.schedule([starget], nowT), 1);
+    await sl.idle();
+    assert.equal(sl.schedule([starget], new Date(nowT.getTime() + 10000)), 0, '30초 안에는 다시 넣지 않는다');
+    assert.equal(sl.schedule([starget], new Date(nowT.getTime() + 31000)), 1, '30초 뒤에는 다시 넣는다');
+    await sl.idle();
+    assert.equal(skipCalls, 2);
+    assert.deepEqual(dones, [false, false], '실행하지 않은 조회는 done=false 로 알린다(TUI 가 다시 그리지 않음)');
+    assert.equal(existsSync(path.join(sdir, 'pr-cache.json')), false, '파일에 기억하지 않는다');
+    // 조회가 끝난 시각을 기록한다
+    const slowDir = path.join(skipStore, 'repo', 'slow'); mkdirSync(slowDir, { recursive: true });
+    await imp.lookupPullRequest({ dir: slowDir, branch: 'slow', worktree: null, repo, fallback: true }, { now: nowT, store: skipStore, pullRequest: async () => { await new Promise((r) => setTimeout(r, 120)); return prInfo(); } });
+    assert.ok(new Date(JSON.parse(readFileSync(path.join(slowDir, 'pr-cache.json'), 'utf8')).at) - nowT >= 100, 'at 은 조회가 끝난 시각');
+  }
   // 조회 위치(worktree·메인 체크아웃)가 없는 Task 는 조회 차례가 오지 않는다(조회기가 줄에 넣지 않음)
   {
     const noLocDir = path.join(store, 'pr-repo', 'pr-noloc-wt');
