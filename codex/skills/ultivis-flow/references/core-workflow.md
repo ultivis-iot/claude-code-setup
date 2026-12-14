@@ -65,6 +65,7 @@ Plan 승인 완료.
 
 설치 루트에 `scripts/plan-status.mjs` 가 있으면(에이전트는 `node <설치 루트>/scripts/plan-status.mjs`, 사람은 셸에서 dev-tools 의 `wbs` 함수로 진행 화면을 본다) Build 를 시작할 때 승인된 Plan 의 Step 을 `tmp/plan-status` 에 등록하고, Step 마다 상태를 갱신하며 진행한다. 형식·명령·개정 규칙은 같은 설치 루트의 `docs/references/plan-status.md` 를 따른다.
 
+- 등록은 작업 worktree 에서만 한다. `ult-flow` 로 만든 worktree 는 `tmp/plan-status` 가 이미 연결돼 있다. 설치 전에 만들었거나 `git worktree add` 로 직접 만든 worktree 처럼 `tmp/plan-status` 가 없으면 `plan-status link` 를 먼저 실행한다. 발행 없이 메인 체크아웃에서 바로 Build 하면 `link` 가 거부되므로 상태 기록을 건너뛴다.
 - `tmp/current-plan.md` 는 그대로 저장하고, 같은 Plan 의 Step 을 JSON 으로 옮겨 `plan-status init` 으로 등록한다. `intent` 는 Plan 의 `의도` 와 같아야 한다. Claude Code 는 설치기가 넣은 hook 으로 활동이 기록된다. 그런 hook 이 없는 에이전트(Codex 등)는 `init --activity files` 로 등록해 파일 변경을 활동으로 쓰게 한다.
 - Step 마다 `detail`(할 일)과 `verify`(완료 기준)를 Plan 에서 옮겨 적고, Story 에 속한 작업이면 `story` 에 Story 이름을 넣는다.
 - Step 을 시작·끝낼 때 `plan-status step start|done`, 사용자 판단이 필요하면 `step block --type decision` 으로 남기고 질문한다. 상태 변경 없이 진행 상황을 남길 때는 `step note <id> --note`.

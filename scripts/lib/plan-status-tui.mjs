@@ -555,12 +555,26 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
   const frame = () => render(ps.listTasks(), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
   if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame().join('\n') + '\n'); return; }
   const draw = () => stdout.write('\x1b[H' + frame().join('\x1b[K\n') + '\x1b[K');
-  const finish = () => { clearInterval(timer); stdin.setRawMode(false); stdin.pause(); stdout.write('\x1b[?25h\x1b[?1049l'); };
-  stdout.write('\x1b[?1049h\x1b[?25l');
-  stdin.setRawMode(true); stdin.resume(); stdin.setEncoding('utf8');
-  const timer = setInterval(draw, 1000);
-  stdout.on('resize', draw);
-  stdin.on('data', (chunk) => {
+  let timer = null; let finished = false;
+  // 종료와 오류 경로가 함께 쓰는 정리: 타이머·리스너를 풀고 raw 모드·커서·대체 화면을 되돌린다
+  const finish = () => {
+    if (finished) return; finished = true;
+    if (timer) clearInterval(timer);
+    stdout.removeListener?.('resize', onResize);
+    stdin.removeListener?.('data', onData);
+    stdin.setRawMode(false); stdin.pause(); stdout.write('\x1b[?25h\x1b[?1049l');
+  };
+  // 그리기·키 처리 중 오류(기록 JSON 을 읽지 못함 등): 터미널을 복구한 뒤 알린다. 이벤트 콜백에서는 던지지 않고 종료 코드만 남긴다.
+  const guard = (fn, rethrow = false) => (...args) => {
+    try { return fn(...args); } catch (error) {
+      finish();
+      if (rethrow) throw error;
+      process.stderr.write('오류: ' + (error?.message || error) + '\n');
+      process.exitCode = 1;
+    }
+  };
+  const onResize = guard(draw);
+  const onData = guard((chunk) => {
     for (const key of parseKeys(chunk)) {
       if (key === 'r') continue;
       const tasks = ps.listTasks();
@@ -569,5 +583,10 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
     }
     draw();
   });
-  draw();
+  stdout.write('\x1b[?1049h\x1b[?25l');
+  stdin.setRawMode(true); stdin.resume(); stdin.setEncoding('utf8');
+  guard(draw, true)();
+  timer = setInterval(guard(draw), 1000);
+  stdout.on('resize', onResize);
+  stdin.on('data', onData);
 }

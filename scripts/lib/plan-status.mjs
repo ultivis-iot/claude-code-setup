@@ -38,7 +38,8 @@ export class PlanStatusError extends Error {}
 const fail = (message) => { throw new PlanStatusError(message); };
 
 export function storeRoot(env = process.env) {
-  return env.PLAN_STATUS_STORE || path.join(env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'plan-status');
+  // 상대 경로(--store ./records)는 명령을 실행한 디렉터리 기준 절대 경로로 바꾼다. 링크 대상이 worktree 의 tmp 기준으로 풀리지 않게 한다.
+  return path.resolve(env.PLAN_STATUS_STORE || path.join(env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'plan-status'));
 }
 
 // ---- 파일 입출력 ----
@@ -56,7 +57,22 @@ function readJson(file) {
 // 같은 worktree 안의 상태 변경(read-modify-write)을 직렬화한다. 오래된 잠금(10초)은 지운다.
 function withLock(dir, fn) {
   fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, '.lock');
+  return withLockFile(path.join(dir, '.lock'), fn);
+}
+function withLockFile(lock, fn) {
+  acquireLock(lock);
+  try { return fn(); } finally { releaseLock(lock); }
+}
+function releaseLock(lock) { try { fs.unlinkSync(lock); } catch { /* 이미 없음 */ } }
+// 기록 디렉터리 자체를 만들거나 바꾸는 작업(init 의 가져온 기록 대체, import 의 교체)용 잠금. 디렉터리 밖(부모)에 둬서
+// 디렉터리를 통째로 바꾸는 동안에도 같은 잠금을 가리킨다.
+function recordLockFile(dir) {
+  const abs = path.resolve(dir);
+  let real;
+  try { real = fs.realpathSync(abs); } catch { real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); }
+  return path.join(path.dirname(real), '.' + path.basename(real) + '.lock');
+}
+function acquireLock(lock) {
   const deadline = Date.now() + 5000;
   for (;;) {
     try { fs.closeSync(fs.openSync(lock, 'wx')); break; }
@@ -67,7 +83,6 @@ function withLock(dir, fn) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
     }
   }
-  try { return fn(); } finally { try { fs.unlinkSync(lock); } catch { /* 이미 없음 */ } }
 }
 
 // ---- 검증 ----
@@ -76,6 +91,10 @@ export function validatePlanInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return ['Plan 은 객체여야 합니다'];
   if (typeof input.intent !== 'string' || !input.intent.trim()) errors.push('intent(의도) 가 비어 있습니다');
   if (input.story !== undefined && typeof input.story !== 'string') errors.push('story 는 문자열이어야 합니다');
+  if (input.task !== undefined) {
+    if (!input.task || typeof input.task !== 'object' || Array.isArray(input.task)) errors.push('task 는 객체여야 합니다');
+    else for (const key of ['title', 'issue_url']) if (input.task[key] !== undefined && typeof input.task[key] !== 'string') errors.push('task.' + key + ' 는 문자열이어야 합니다');
+  }
   if (!Array.isArray(input.steps) || input.steps.length === 0) { errors.push('steps 가 비어 있습니다'); return errors; }
   const ids = new Set();
   for (const [index, step] of input.steps.entries()) {
@@ -85,12 +104,15 @@ export function validatePlanInput(input) {
     else if (ids.has(step.id)) errors.push(label + '.id 중복: ' + step.id);
     else ids.add(step.id);
     if (typeof step.title !== 'string' || !step.title.trim()) errors.push(label + '.title 이 비어 있습니다');
+    if (step.agent !== undefined && !(typeof step.agent === 'string' && step.agent.trim())) errors.push(label + '.agent 는 비어 있지 않은 문자열이어야 합니다');
     if (step.depends_on !== undefined && !(Array.isArray(step.depends_on) && step.depends_on.every((x) => typeof x === 'string'))) errors.push(label + '.depends_on 은 문자열 배열이어야 합니다');
     if (step.replaces !== undefined && !(Array.isArray(step.replaces) && step.replaces.every((x) => typeof x === 'string'))) errors.push(label + '.replaces 는 문자열 배열이어야 합니다');
     for (const key of ['detail', 'verify']) if (step[key] !== undefined && typeof step[key] !== 'string') errors.push(label + '.' + key + ' 는 문자열이어야 합니다');
   }
   for (const step of input.steps) {
-    for (const dep of step?.depends_on || []) if (!ids.has(dep)) errors.push(step.id + ' 의 depends_on 에 없는 Step: ' + dep);
+    // 자료형이 틀린 depends_on 은 위에서 오류로 모았으니 참조 검사에서는 건너뛴다
+    if (!Array.isArray(step?.depends_on)) continue;
+    for (const dep of step.depends_on) if (typeof dep === 'string' && !ids.has(dep)) errors.push(step.id + ' 의 depends_on 에 없는 Step: ' + dep);
   }
   if (!errors.length) {
     const visiting = new Set(); const done = new Set();
@@ -117,28 +139,60 @@ export function resolveKey(worktree) {
   const main = list.ok ? list.out.split('\n').find((l) => l.startsWith('worktree '))?.slice(9) : null;
   return { repoPath: main || worktree, key: path.join(path.basename(main || worktree), path.basename(worktree)) };
 }
+// 중앙 저장소 아래 기록 디렉터리를 만든다. 경로의 각 단계가 이미 있으면 실제 위치가 저장소 아래인지 먼저 확인하고,
+// 없으면 한 단계씩 만들어, 저장소 안의 심볼릭 링크를 따라 바깥에 디렉터리를 만들지 않는다.
+export function ensureStoreDir(store, key) {
+  const root = path.resolve(store);
+  fs.mkdirSync(root, { recursive: true });
+  const realRoot = fs.realpathSync(root);
+  let cur = root;
+  for (const part of key.split(/[\\/]/)) {
+    if (!part || part === '.' || part === '..') fail('잘못된 기록 위치입니다: ' + key);
+    cur = path.join(cur, part);
+    try { fs.mkdirSync(cur); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    if (!fs.realpathSync(cur).startsWith(realRoot + path.sep)) fail(cur + ' 이(가) 중앙 저장소 밖을 가리켜 연결하지 않았습니다');
+  }
+  return cur;
+}
+// tmp/ 를 무시하지 않는 저장소에서 링크가 미추적 파일로 남아 worktree 삭제(wr)를 막지 않게, 링크 경로만 로컬 제외(info/exclude)에 넣는다.
+function excludeLink(worktree) {
+  const ignored = spawnSync('git', ['check-ignore', '-q', '--', 'tmp/plan-status'], { cwd: worktree });
+  if (ignored.status !== 1) return;
+  const where = git(['rev-parse', '--git-path', 'info/exclude'], worktree);
+  if (!where.ok || !where.out) return;
+  const file = path.resolve(worktree, where.out);
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { /* 없음 */ }
+  if (text.split(/\r?\n/).includes('/tmp/plan-status')) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, (text && !text.endsWith('\n') ? '\n' : '') + '/tmp/plan-status\n');
+}
 export function link(worktree, { store = storeRoot() } = {}) {
   worktree = fs.realpathSync(worktree);
   const { repoPath, key } = resolveKey(worktree);
   if (fs.realpathSync(repoPath) === worktree) fail('메인 체크아웃(또는 git worktree 가 아닌 곳)에는 연결하지 않습니다. 작업 worktree 에서 실행하세요: ' + worktree);
-  const dir = path.join(store, key);
-  fs.mkdirSync(dir, { recursive: true });
-  const metaFile = path.join(dir, 'meta.json');
-  const previousMeta = readJson(metaFile) || {};
-  atomicWrite(metaFile, { ...previousMeta, schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: previousMeta.created_at || new Date().toISOString() });
   const linkPath = path.join(worktree, 'tmp', 'plan-status');
   // tmp 자체가 심볼릭 링크(저장소에 커밋된 것일 수 있음)면 그 대상 아래에 쓰지 않는다
   try { if (fs.lstatSync(path.dirname(linkPath)).isSymbolicLink()) fail(path.dirname(linkPath) + ' 이(가) 심볼릭 링크라 연결하지 않았습니다'); } catch (error) { if (error instanceof PlanStatusError) throw error; }
+  const dir = ensureStoreDir(store, key);
+  const metaFile = path.join(dir, 'meta.json');
+  const previousMeta = readJson(metaFile) || {};
+  atomicWrite(metaFile, { ...previousMeta, schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: previousMeta.created_at || new Date().toISOString() });
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+  excludeLink(worktree);
+  const target = fs.realpathSync(dir);
   let existing = null;
   try { existing = fs.lstatSync(linkPath); } catch { /* 없음 */ }
   if (existing) {
-    if (existing.isSymbolicLink() && fs.realpathSync(linkPath) === fs.realpathSync(dir)) return { dir, linkPath, created: false };
-    if (existing.isSymbolicLink()) fs.unlinkSync(linkPath);
-    else if (existing.isDirectory() && fs.readdirSync(linkPath).length === 0) fs.rmdirSync(linkPath);
+    if (existing.isSymbolicLink()) {
+      let current = null;
+      try { current = fs.realpathSync(linkPath); } catch (error) { if (error.code !== 'ENOENT') throw error; /* 끊어진 링크: 새 대상으로 바꾼다 */ }
+      if (current === target) return { dir, linkPath, created: false };
+      fs.unlinkSync(linkPath);
+    } else if (existing.isDirectory() && fs.readdirSync(linkPath).length === 0) fs.rmdirSync(linkPath);
     else fail(linkPath + ' 에 이미 다른 내용이 있어 연결하지 않았습니다');
   }
-  fs.symlinkSync(dir, linkPath, 'dir');
+  fs.symlinkSync(target, linkPath, 'dir');
   return { dir, linkPath, created: true };
 }
 
@@ -163,15 +217,25 @@ export function supersededIds(dir, current = currentPlan(dir)) {
 function normalizeSteps(steps) {
   return steps.map((s) => ({ id: s.id, title: s.title, ...(s.agent ? { agent: s.agent } : {}), depends_on: s.depends_on || [], ...(s.detail ? { detail: s.detail } : {}), ...(s.verify ? { verify: s.verify } : {}), ...(s.replaces?.length ? { replaces: s.replaces } : {}) }));
 }
+// 임시 파일에 다 쓴 뒤 하드 링크로 공개한다. 하드 링크는 같은 이름이 있으면 실패하므로 기존 개정을 덮어쓰지 않고,
+// 조회하는 쪽은 완성된 파일만 본다. 번호 할당과 공개는 호출하는 쪽의 잠금 안에서 한다.
 function writeNewRevision(dir, plan) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'plan.r' + plan.revision + '.json');
-  try { fs.writeFileSync(file, JSON.stringify(plan, null, 2) + '\n', { flag: 'wx' }); }
+  const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(plan, null, 2) + '\n');
+  try { fs.linkSync(temp, file); }
   catch (error) { if (error.code === 'EEXIST') fail('개정 ' + plan.revision + ' 이(가) 이미 있습니다. 다시 시도하세요'); throw error; }
+  finally { fs.rmSync(temp, { force: true }); }
 }
 export function initPlan(dir, input, now = new Date()) {
   const errors = validatePlanInput(input);
   if (errors.length) fail('Plan 검증 실패:\n- ' + errors.join('\n- '));
+  fs.mkdirSync(dir, { recursive: true });
+  // import 의 교체(replaceImported)와 같은 잠금 안에서 출처를 확인한다
+  return withLockFile(recordLockFile(dir), () => withLock(dir, () => initPlanLocked(dir, input, now)));
+}
+function initPlanLocked(dir, input, now) {
   // wbs import 로 추정한 기록은 에이전트가 직접 등록하면 대체한다(활동 기준 등 meta 는 남기고 source 표시만 지운다)
   const meta = readJson(path.join(dir, 'meta.json'));
   if (meta?.source === 'imported') {
@@ -185,6 +249,23 @@ export function initPlan(dir, input, now = new Date()) {
   const plan = { schema_version: 1, revision: 1, approval: 'approved', created_at: now.toISOString(), intent: input.intent.trim(), ...(input.story?.trim() ? { story: input.story.trim() } : {}), task: input.task || {}, steps: normalizeSteps(input.steps) };
   writeNewRevision(dir, plan);
   return plan;
+}
+// import 가 따로 준비한 기록(prepared)으로 dir 을 바꾼다. 잠금 안에서 출처를 다시 확인해, 그 사이 에이전트가 직접 등록했으면
+// 바꾸지 않고 false 를 돌려준다. 디렉터리 이름 바꾸기로 공개하므로 실패해도 기존 기록이 반쪽으로 남지 않는다.
+export function replaceImported(dir, prepared) {
+  return withLockFile(recordLockFile(dir), () => {
+    if (!fs.existsSync(dir)) { fs.renameSync(prepared, dir); return true; }
+    const dirLock = path.join(dir, '.lock');
+    acquireLock(dirLock);
+    const meta = readJson(path.join(dir, 'meta.json'));
+    if (currentPlan(dir) && meta?.source !== 'imported') { releaseLock(dirLock); return false; }
+    const old = path.join(path.dirname(dir), '.' + path.basename(dir) + '.replaced-' + process.pid + '-' + Date.now());
+    fs.renameSync(dir, old); // 잠금 파일도 함께 옮겨진다
+    try { fs.renameSync(prepared, dir); }
+    catch (error) { fs.renameSync(old, dir); releaseLock(dirLock); throw error; }
+    fs.rmSync(old, { recursive: true, force: true });
+    return true;
+  });
 }
 // 순서·의존성·담당 변경이거나 replaces 로 완전히 대응되는 분할만 자동 승인한다. 그 밖(Step 추가·삭제·문구 변경)은 사용자 승인이 필요하다.
 export function classifyRevision(previous, nextSteps) {
@@ -239,7 +320,29 @@ function decideRevision(dir, revision, decision, now) {
 }
 
 // ---- 상태 ----
-function statusFile(dir, agent) { return path.join(dir, 'status', agent.replace(/[^A-Za-z0-9_.-]/g, '_') + '.json'); }
+// 담당 이름을 파일명으로 일대일 인코딩한다: 영문·숫자·- 는 그대로, 나머지 바이트(_ 포함)는 _XX(16진수).
+export function agentFileName(agent) {
+  let out = '';
+  for (const byte of Buffer.from(String(agent), 'utf8')) {
+    const ch = String.fromCharCode(byte);
+    out += /[A-Za-z0-9-]/.test(ch) ? ch : '_' + byte.toString(16).toUpperCase().padStart(2, '0');
+  }
+  return out + '.json';
+}
+function statusFile(dir, agent) { return path.join(dir, 'status', agentFileName(agent)); }
+// 담당 상태 파일을 읽는다. Step id 를 데이터 키로 다루도록 프로토타입 없는 객체로 바꾸고, 다른 담당의 파일이면 멈춘다.
+function readOwnStatus(file, owner) {
+  const status = readJson(file) || { schema_version: 1, agent_id: owner, steps: {}, events: [] };
+  if (status.agent_id !== owner) fail(file + ' 은(는) 다른 담당(' + status.agent_id + ')의 파일입니다');
+  status.steps = Object.assign(Object.create(null), status.steps);
+  return status;
+}
+// 같은 Step 의 기록 중 최신을 고른다. 둘 다 순번(seq)이 있으면 순번, 아니면 시각(같으면 순번 있는 쪽).
+function isNewer(a, b) {
+  if (typeof a.seq === 'number' && typeof b.seq === 'number') return a.seq > b.seq;
+  return a.updated_at > b.updated_at || (a.updated_at === b.updated_at && (a.seq || 0) > (b.seq || 0));
+}
+const nextSeq = (merged) => Object.values(merged).reduce((max, e) => Math.max(max, typeof e.seq === 'number' ? e.seq : 0), 0) + 1;
 export function readStatuses(dir) {
   const folder = path.join(dir, 'status');
   let names = [];
@@ -247,9 +350,9 @@ export function readStatuses(dir) {
   return names.map((n) => readJson(path.join(folder, n))).filter(Boolean);
 }
 export function mergedSteps(dir) {
-  const merged = {};
+  const merged = Object.create(null);
   for (const status of readStatuses(dir)) for (const [id, entry] of Object.entries(status.steps || {})) {
-    if (!merged[id] || entry.updated_at > merged[id].updated_at) merged[id] = { ...entry, agent: status.agent_id };
+    if (!merged[id] || isNewer(entry, merged[id])) merged[id] = { ...entry, agent: status.agent_id };
   }
   return merged;
 }
@@ -272,12 +375,13 @@ function transitionLocked(dir, { stepId, to, agent, type, reason, note, now = ne
   }
   const owner = agent || step.agent || 'main';
   const file = statusFile(dir, owner);
-  const status = readJson(file) || { schema_version: 1, agent_id: owner, steps: {}, events: [] };
+  const status = readOwnStatus(file, owner);
   const at = now.toISOString();
   const previous = merged[stepId];
-  const entry = { state: to, started_at: previous?.started_at || null, updated_at: at, attempts: previous?.attempts || 0 };
+  const entry = { state: to, started_at: previous?.started_at || null, updated_at: at, seq: nextSeq(merged), attempts: previous?.attempts || 0 };
   if (to === 'IN_PROGRESS') {
-    if (from === 'PENDING' || from === 'FAILED') entry.started_at = at;
+    // 시작 전에 막혔던 Step(PENDING → BLOCKED → IN_PROGRESS)도 처음 진행할 때 시작 시각을 채운다
+    if (from === 'PENDING' || from === 'FAILED' || !entry.started_at) entry.started_at = at;
     if (from === 'FAILED') entry.attempts += 1;
   }
   if (to === 'FAILED') entry.attempts += 1;
@@ -299,14 +403,15 @@ function noteStepLocked(dir, { stepId, agent, note, now = new Date() }) {
   const step = plan.steps.find((s) => s.id === stepId);
   if (!step) fail('현재 개정(r' + plan.revision + ') 에 없는 Step 입니다: ' + stepId);
   if (!note || !String(note).trim()) fail('메모(--note) 가 필요합니다');
-  const previous = mergedSteps(dir)[stepId];
+  const merged = mergedSteps(dir);
+  const previous = merged[stepId];
   const owner = previous?.agent || step.agent || 'main';
   const file = statusFile(dir, owner);
-  const status = readJson(file) || { schema_version: 1, agent_id: owner, steps: {}, events: [] };
+  const status = readOwnStatus(file, owner);
   const at = now.toISOString();
   const state = previous?.state || 'PENDING';
   const { agent: _ignored, ...kept } = previous || {};
-  status.steps[stepId] = { ...(previous ? kept : { state, started_at: null, attempts: 0, updated_at: at }), note: String(note).trim() };
+  status.steps[stepId] = { ...(previous ? kept : { state, started_at: null, attempts: 0, updated_at: at }), seq: nextSeq(merged), note: String(note).trim() };
   status.events.push({ at, step: stepId, from: state, to: state, note: String(note).trim(), ...(agent && agent !== owner ? { by: agent } : {}) });
   atomicWrite(file, status);
   touch(dir, now);
@@ -384,7 +489,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), started_at: entry.started_at || null, finished_at: state === 'DONE' ? entry.finished_at || entry.updated_at : null, failed_at: state === 'FAILED' ? entry.updated_at : null, agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
   });
   const done = steps.filter((s) => s.state === 'DONE').length;
-  const byAgent = {};
+  const byAgent = Object.create(null);
   for (const s of steps) { const a = (byAgent[s.agent] ||= { agent: s.agent, done: 0, total: 0 }); a.total++; if (s.state === 'DONE') a.done++; }
   const rank = { 'needs-decision': 0, stalled: 1, failed: 2, blocked: 3, long: 4 };
   const attention = steps.flatMap((s) => s.flags.map((flag) => ({ step: s.id, flag }))).sort((a, b) => rank[a.flag] - rank[b.flag]);
@@ -414,9 +519,11 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
 export function listTasks(store = storeRoot(), options = {}) {
   const out = [];
   let repos = [];
-  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return out; }
+  // . 으로 시작하는 이름은 import 준비·교체용 임시 디렉터리다
+  const visible = (d) => d.isDirectory() && !d.name.startsWith('.');
+  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return out; }
   for (const repo of repos) {
-    for (const wt of fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter((d) => d.isDirectory())) {
+    for (const wt of fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible)) {
       const dir = path.join(store, repo.name, wt.name);
       const info = analyze(dir, options);
       if (!info) continue;

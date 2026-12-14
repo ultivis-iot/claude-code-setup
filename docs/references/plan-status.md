@@ -13,7 +13,7 @@
 | 파일 | 내용 | 스키마 |
 |---|---|---|
 | `plan.rN.json` | Plan 개정본. 덮어쓰지 않고 번호를 늘린다 | `schemas/plan.schema.json` |
-| `status/<agent>.json` | 에이전트별 Step 상태와 이벤트 이력 | `schemas/plan-status.schema.json` |
+| `status/<agent>.json` | 에이전트별 Step 상태와 이벤트 이력. 파일명은 담당 이름을 일대일로 인코딩한다(영문·숫자·`-` 는 그대로, 나머지 바이트는 `_XX`) | `schemas/plan-status.schema.json` |
 | `activity.json` | 마지막 활동 시각(정체 판정용) | - |
 | `meta.json` | 저장소·worktree 경로 | - |
 

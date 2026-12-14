@@ -83,9 +83,8 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
   const [command, sub, third] = positional;
   if (options.help || command === 'help') { io.out(HELP); return 0; }
   // 인자 없이 실행하면 TUI(터미널이 아니면 한 화면 출력)
-  if (!command) { runTui({ once: !!options.once }); return 0; }
   try {
-    switch (command) {
+    switch (command || 'tui') {
       case 'link': { const r = ps.link(options.worktree || process.cwd()); io.out((r.created ? '연결: ' : '이미 연결됨: ') + r.linkPath + ' → ' + r.dir); return 0; }
       case 'init': {
         if (options.activity && !ps.ACTIVITY_SOURCES.includes(options.activity)) throw new ps.PlanStatusError('활동 기준(--activity) 은 ' + ps.ACTIVITY_SOURCES.join('/') + ' 중 하나여야 합니다');

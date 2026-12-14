@@ -34,7 +34,12 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   if (fs.realpathSync(repoPath) === worktree) return { worktree, skipped: '메인 체크아웃(또는 git worktree 가 아닌 곳)' };
   const planDoc = path.join(worktree, 'tmp', 'current-plan.md');
   if (!fs.existsSync(planDoc)) return { worktree, skipped: 'tmp/current-plan.md 없음' };
-  const dir = path.join(store, key);
+  // 저장소별 디렉터리는 중앙 저장소 안에서만 만든다(밖을 가리키는 링크면 멈춘다)
+  let parent;
+  try { parent = ps.ensureStoreDir(store, path.dirname(key)); }
+  catch (error) { if (error instanceof ps.PlanStatusError) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' }; throw error; }
+  const dir = path.join(parent, path.basename(key));
+  if (fs.existsSync(dir) && !ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
   const old = readJson(path.join(dir, 'meta.json'));
   if (ps.currentPlan(dir) && old?.source !== 'imported') return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
 
@@ -67,11 +72,17 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   const planAt = earliest(mtime(planDoc), doneAt, firstCommit ? new Date(firstCommit) : null);
   const startAt = earliest(mtime(path.join(worktree, 'tmp', 'story-handoff.md')), planAt);
 
-  // 지우는 것은 이전에 가져온 기록뿐이다. link 만 해 둔 디렉터리(Plan 없음)는 그대로 두고 그 안에 등록한다
-  if (fs.existsSync(dir)) {
-    if (!ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
-    if (old?.source === 'imported') fs.rmSync(dir, { recursive: true, force: true });
-  }
+  // 새 기록은 옆의 임시 디렉터리에 Plan·meta·Step 상태를 모두 만든 뒤 한 번에 바꾼다. 바꾸기 직전에 잠금 안에서 출처를 다시 확인해,
+  // PR 조회 중 에이전트가 직접 등록했으면 그 기록을 지우지 않는다. 준비 중 실패하면 기존 기록은 그대로다.
+  const prepared = fs.mkdtempSync(path.join(parent, '.' + path.basename(key) + '.import-'));
+  try {
+    const phase = buildRecord(prepared, { worktree, repoPath, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now });
+    if (!ps.replaceImported(dir, prepared)) return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
+    return { worktree, key, phase };
+  } finally { fs.rmSync(prepared, { recursive: true, force: true }); }
+}
+
+function buildRecord(dir, { worktree, repoPath, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now }) {
   const input = { intent: intent || task?.name || path.basename(worktree), steps };
   if (handoff?.story?.title) input.story = handoff.story.title;
   if (task?.issue_url) input.task = { issue_url: task.issue_url, ...(task.name ? { title: task.name } : {}) };
@@ -96,5 +107,5 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
       if (pr.state === 'MERGED') { tr('review', 'DONE', new Date(pr.mergedAt || prAt)); phase = 'PR #' + pr.number + ' 병합됨'; }
     }
   }
-  return { worktree, key, phase };
+  return phase;
 }
