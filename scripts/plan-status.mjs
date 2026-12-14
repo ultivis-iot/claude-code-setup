@@ -195,4 +195,4 @@ export async function main(argv, io = { out: (s) => console.log(s), err: (s) => 
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }).catch((e) => { console.error(e?.message ?? e); process.exitCode = 1; });

@@ -540,7 +540,7 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
   return pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest });
 }
 async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest }) {
-  await refreshPullRequests(prTargets(store, { now, nativePr: false }), { store, now, ...(pullRequest ? { pullRequest } : {}) });
+  await refreshPullRequests(prTargets(store, { now, nativePr: false }), refreshOptions(store, now, pullRequest));
   const picked = listTasks(store, { now, nativePr: false, freshPrOnly: true }).filter((t) => {
     if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
@@ -577,18 +577,22 @@ export function listTasks(store = storeRoot(), options = {}) {
   }
   return out;
 }
+// refreshPullRequests 옵션. now 를 주입했으면 경과 시간도 주입 시계 기준(0)으로 재서 기록 시각이 now 에 고정된다(테스트의 가짜 시계)
+function refreshOptions(store, now, pullRequest) {
+  return { store, ...(now ? { now, clock: () => 0 } : {}), ...(pullRequest ? { pullRequest } : {}) };
+}
 // PR 조회 대상 목록(gh 는 부르지 않음). options.nativePr: false 면 가져온 기록만
 export function prTargets(store = storeRoot(), { now = new Date(), nativePr = true } = {}) {
-  return recordEntries(store).map(({ dir }) => prTargetOf(dir, { now, store })).filter((t) => t && (nativePr || t.fallback === false));
+  return recordEntries(store).map(({ dir }) => prTargetOf(dir, { now })).filter((t) => t && (nativePr || t.fallback === false));
 }
 // CLI 용: PR 을 비동기로 병렬 조회해(전체 상한 10초) 캐시를 갱신한 뒤 목록·분석 결과를 돌려준다
 export async function listTasksAsync(store = storeRoot(), { pullRequest, ...options } = {}) {
-  await refreshPullRequests(prTargets(store, options), { store, ...(options.now ? { now: options.now } : {}), ...(pullRequest ? { pullRequest } : {}) });
+  await refreshPullRequests(prTargets(store, options), refreshOptions(store, options.now, pullRequest));
   return listTasks(store, options);
 }
 export async function analyzeAsync(dir, { pullRequest, ...options } = {}) {
   const store = options.store || storeRoot();
-  const target = options.nativePr === false && readJson(path.join(dir, 'meta.json'))?.source !== 'imported' ? null : prTargetOf(dir, { store, ...(options.now ? { now: options.now } : {}) });
-  await refreshPullRequests([target], { store, ...(options.now ? { now: options.now } : {}), ...(pullRequest ? { pullRequest } : {}) });
+  const target = options.nativePr === false && readJson(path.join(dir, 'meta.json'))?.source !== 'imported' ? null : prTargetOf(dir, options.now ? { now: options.now } : {});
+  await refreshPullRequests([target], refreshOptions(store, options.now, pullRequest));
   return analyze(dir, options);
 }

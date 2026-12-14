@@ -84,7 +84,7 @@ export async function importWorktree(worktree, { store = ps.storeRoot(), now = n
   if (fs.existsSync(dir) && !ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
   // 다른 브랜치·다른 worktree 의 기록이면 오류로 멈춘다(registerImported)
   if (!ps.registerImported(dir, { repoPath, worktree, branch: ps.currentBranch(worktree), now })) return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
-  await refreshPullRequests([prTargetOf(dir, { now, store })], { now, store, pullRequest });
+  await refreshPullRequests([prTargetOf(dir, { now })], { now, store, pullRequest });
   return { worktree, key, phase: ps.analyze(dir, { now, store }).phase };
 }
 
@@ -163,10 +163,10 @@ export function prDue(t, now = new Date(), cached = readCache(t?.dir)) {
   return !(failedAge >= 0 && failedAge < PR_CACHE_MS);
 }
 // 대상 하나를 조회해 캐시에 쓴다. 조회했으면(성공·실패) true, 실행하지 않았으면 false
-export async function lookupPullRequest(t, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest, signal } = {}) {
+export async function lookupPullRequest(t, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest, signal, clock = Date.now } = {}) {
   // 줄에서 기다리는 동안 다른 조회·프로세스가 캐시를 갱신했을 수 있어 실행 직전에 다시 확인한다
   if (!prDue(t, now)) return false;
-  const startedAt = Date.now();
+  const startedAt = clock();
   let cwd = t.repo;
   if (t.worktree) cwd = !t.repo || await sameRepoAsync(t.worktree, t.repo, signal) ? t.worktree : t.fallback ? t.repo : null;
   if (!cwd || signal?.aborted) return false;
@@ -176,7 +176,7 @@ export async function lookupPullRequest(t, { now = new Date(), store = ps.storeR
   // 쓸 수 없는 응답(번호·상태·생성 시각이 잘못됨)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
   if (pr !== null && pr !== undefined && !usablePullRequest(pr)) pr = undefined;
   // 조회가 끝난 시각(now 를 기준으로 걸린 시간만큼 뒤)을 기록한다. 느린 조회가 만료를 앞당기지 않는다
-  const at = new Date(now.getTime() + Math.max(0, Date.now() - startedAt)).toISOString();
+  const at = new Date(now.getTime() + Math.max(0, clock() - startedAt)).toISOString();
   if (pr === undefined) writeCache(t.dir, store, (latest) => mergeFailure(latest, { branch: t.branch, failedAt: at, cwd: scopeOf(t) }));
   else writeCache(t.dir, store, (latest) => mergeSuccess(latest, { branch: t.branch, at, pr }));
   return true;
@@ -184,7 +184,7 @@ export async function lookupPullRequest(t, { now = new Date(), store = ps.storeR
 // 백그라운드 PR 조회기. 동시 실행은 concurrency 건, 같은 기록(dir)은 진행 중·대기 중 조회가 하나만 있다.
 // schedule 은 조회할 차례인 대상만 확인 시각이 오래된 순서로 줄에 넣고 바로 돌아온다(기다리지 않음). 조회가 끝날 때마다 onSettled 를 부른다.
 // idle() 은 줄과 진행 중 조회가 모두 끝나면 풀리는 Promise, close() 는 줄을 비우고 진행 중 조회를 중단한다.
-export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRequest, concurrency = 2, onSettled } = {}) {
+export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRequest, concurrency = 2, onSettled, clock } = {}) {
   const controller = new AbortController();
   const skipped = new Map(); // dir -> 이 시각(ms)까지 다시 넣지 않음. 파일에 쓰지 않는다
   const queue = []; const pending = new Set(); let running = 0; let waiters = [];
@@ -193,7 +193,7 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
     while (running < concurrency && queue.length && !controller.signal.aborted) {
       const { target, now } = queue.shift();
       running++;
-      lookupPullRequest(target, { now, store, pullRequest, signal: controller.signal })
+      lookupPullRequest(target, { now, store, pullRequest, signal: controller.signal, ...(clock ? { clock } : {}) })
         .catch(() => false)
         .then((done) => {
           if (controller.signal.aborted) return;
@@ -223,8 +223,8 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
   };
 }
 // CLI 용: 대상들을 병렬로 조회하고 모두 끝나거나 전체 상한(10초)이 지나면 돌아온다. 상한이 지나면 남은 조회는 중단한다(실패로 기억하지 않음)
-export async function refreshPullRequests(targets, { store = ps.storeRoot(), pullRequest = ghPullRequest, now = new Date(), concurrency = CLI_PR_CONCURRENCY, limitMs = PR_REFRESH_LIMIT_MS } = {}) {
-  const lookups = createPrLookups({ store, pullRequest, concurrency });
+export async function refreshPullRequests(targets, { store = ps.storeRoot(), pullRequest = ghPullRequest, now = new Date(), concurrency = CLI_PR_CONCURRENCY, limitMs = PR_REFRESH_LIMIT_MS, clock } = {}) {
+  const lookups = createPrLookups({ store, pullRequest, concurrency, clock });
   if (!lookups.schedule(targets.filter(Boolean), now)) return;
   let timer;
   await Promise.race([lookups.idle(), new Promise((resolve) => { timer = setTimeout(resolve, limitMs); })]);
@@ -247,7 +247,7 @@ function nativeTarget(dir, meta) {
   return { dir, branch, worktree: repo ? existing(meta.worktree_path) : null, repo, fallback: true };
 }
 // 기록 하나의 PR 조회 대상(없으면 null). 가져온 기록은 추정에 쓰는 worktree·브랜치(메모 5초)를 쓴다
-export function prTargetOf(dir, { now = new Date(), store = ps.storeRoot() } = {}) {
+export function prTargetOf(dir, { now = new Date() } = {}) {
   const meta = readJson(path.join(dir, 'meta.json'));
   if (!meta || typeof meta !== 'object') return null;
   return meta.source === 'imported' ? factsOf(dir, meta, now).target : nativeTarget(dir, meta);
