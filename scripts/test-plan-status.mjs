@@ -401,6 +401,12 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(ndInfo.steps.find((x) => x.id === 'm').agent, 'main');
   assert.equal(ps.readStatuses(nd).flatMap((x) => x.events).find((e) => e.note === '다른 에이전트 메모').by, 'qa');
   assert.ok(!existsSync(path.join(nd, 'status', 'qa.json')));
+  // 좁은 화면에서도 막대 열은 16칸 이상이고, 100열이면 Step 3개 Task 의 막대가 Step 마다 2칸 이상이다
+  for (const w of [80, 90, 100, 101, 102, 120]) {
+    const row = tui.render(tasks, tui.initState(), { ...opts, width: w }).find((l) => l.includes('wt-a  #7'));
+    assert.ok(/■■ ·+ ·+/.test(row), w + '열 막대: ' + row);
+    assert.equal(tui.cellWidth(row), w);
+  }
   // 80열에서도 주의 / 사유 열이 남는다
   assert.match(tui.render(tasks, tui.initState(), { ...opts, width: 80 }).join('\n'), /판단: /);
   // CLI step note

@@ -169,7 +169,9 @@ function columns(width) {
   const c = { name, bar, count, cur, agent, took };
   // 좁은 화면에서는 막대와 현재 단계 열을 줄여 주의 / 사유 열을 남긴다
   const left = () => width - c.name - c.bar - c.count - c.cur - c.agent - c.took - 1;
-  if (left() < 14) { c.cur = 12; c.bar = 12; c.name = Math.max(18, c.name - Math.max(0, 14 - left())); }
+  // 모자란 칸만큼 현재 단계 → 이름 순으로 줄이고, 막대 열은 그래도 모자랄 때만(16 아래로) 줄인다
+  for (const [key, min] of [['cur', 10], ['name', 18]]) { const short = 14 - left(); if (short > 0) c[key] = Math.max(min, c[key] - short); }
+  if (left() < 6) c.bar = Math.max(8, c.bar - (6 - left()));
   return { ...c, rest: Math.max(0, left()) };
 }
 const pad = (parts, w) => { const used = parts.reduce((n, [t]) => n + cellWidth(t), 0); return [...parts, [' '.repeat(Math.max(0, w - used)), '']]; };
