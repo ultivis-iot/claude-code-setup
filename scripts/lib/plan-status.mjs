@@ -108,7 +108,8 @@ export function link(worktree, { store = storeRoot() } = {}) {
   const dir = path.join(store, key);
   fs.mkdirSync(dir, { recursive: true });
   const metaFile = path.join(dir, 'meta.json');
-  atomicWrite(metaFile, { schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: readJson(metaFile)?.created_at || new Date().toISOString() });
+  const previousMeta = readJson(metaFile) || {};
+  atomicWrite(metaFile, { ...previousMeta, schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: previousMeta.created_at || new Date().toISOString() });
   const linkPath = path.join(worktree, 'tmp', 'plan-status');
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
   let existing = null;
@@ -263,6 +264,38 @@ function transitionLocked(dir, { stepId, to, agent, type, reason, note, now = ne
 }
 export function touch(dir, now = new Date()) { atomicWrite(path.join(dir, 'activity.json'), { last_activity: now.toISOString() }); }
 
+// ---- 활동 기준 ----
+// hook: Step 갱신과 touch(Claude Code PostToolUse hook)만 활동으로 본다.
+// files: Hook 이 없는 에이전트용. worktree 의 바뀐 파일(추적·미추적, gitignore 제외) 수정 시각과 마지막 커밋 시각도 활동으로 본다.
+export const ACTIVITY_SOURCES = ['hook', 'files'];
+export function activitySource(dir) { return readJson(path.join(dir, 'meta.json'))?.activity_source || 'hook'; }
+export function setActivitySource(dir, source) {
+  if (!ACTIVITY_SOURCES.includes(source)) fail('활동 기준은 ' + ACTIVITY_SOURCES.join('/') + ' 중 하나여야 합니다');
+  withLock(dir, () => { const file = path.join(dir, 'meta.json'); atomicWrite(file, { schema_version: 1, ...(readJson(file) || {}), activity_source: source }); });
+}
+const fileActivityCache = new Map();
+export function fileActivity(worktree, now = Date.now()) {
+  const cached = fileActivityCache.get(worktree);
+  if (cached && now - cached.at < 5000) return cached.value;
+  let latest = 0;
+  const status = spawnSync('git', ['status', '--porcelain', '-z', '--untracked-files=all'], { cwd: worktree, encoding: 'utf8' });
+  if (status.status === 0) {
+    const entries = status.stdout.split('\0');
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry.length < 4) continue;
+      if (entry[0] === 'R' || entry[0] === 'C') i++; // 이름 변경은 다음 항목이 원래 경로
+      if (entry.slice(3).startsWith('tmp/plan-status')) continue; // 기록 자체는 작업 활동이 아니다
+      try { latest = Math.max(latest, fs.statSync(path.join(worktree, entry.slice(3))).mtimeMs); } catch { /* 지운 파일 */ }
+    }
+  }
+  const head = spawnSync('git', ['log', '-1', '--format=%ct'], { cwd: worktree, encoding: 'utf8' });
+  if (head.status === 0 && head.stdout.trim()) latest = Math.max(latest, Number(head.stdout.trim()) * 1000);
+  const value = latest ? new Date(latest).toISOString() : null;
+  fileActivityCache.set(worktree, { at: now, value });
+  return value;
+}
+
 // ---- 분석(진행률·주의 필요) ----
 // 임계값: worktree(없으면 메인 체크아웃) 루트의 .plan-status.json { "stall_minutes": n, "long_minutes": n }
 export function loadThresholds(dir) {
@@ -279,7 +312,11 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const plan = currentPlan(dir);
   if (!plan) return null;
   const merged = mergedSteps(dir);
-  const activity = readJson(path.join(dir, 'activity.json'))?.last_activity || null;
+  const meta = readJson(path.join(dir, 'meta.json')) || {};
+  const source = meta.activity_source || 'hook';
+  const touched = readJson(path.join(dir, 'activity.json'))?.last_activity || null;
+  const fromFiles = source === 'files' && meta.worktree_path && fs.existsSync(meta.worktree_path) ? fileActivity(meta.worktree_path, now.getTime()) : null;
+  const activity = [touched, fromFiles].filter(Boolean).sort().pop() || null;
   const minutes = (iso) => (iso ? (now - new Date(iso)) / 60000 : null);
   const steps = plan.steps.map((s) => {
     const state = merged[s.id]?.state || 'PENDING';
@@ -301,7 +338,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const rank = { 'needs-decision': 0, stalled: 1, failed: 2, blocked: 3, long: 4 };
   const attention = steps.flatMap((s) => s.flags.map((flag) => ({ step: s.id, flag }))).sort((a, b) => rank[a.flag] - rank[b.flag]);
   const plans = loadPlans(dir);
-  return { revision: plan.revision, revisions: plans.length, pending_revisions: plans.filter((p) => p.approval === 'proposed').map((p) => p.revision), intent: plan.intent, task: plan.task, progress: { done, total: steps.length, percent: Math.round((done / steps.length) * 100) }, agents: Object.values(byAgent), steps, superseded: [...supersededIds(dir, plan)], attention, last_activity: activity };
+  return { revision: plan.revision, revisions: plans.length, pending_revisions: plans.filter((p) => p.approval === 'proposed').map((p) => p.revision), intent: plan.intent, task: plan.task, progress: { done, total: steps.length, percent: Math.round((done / steps.length) * 100) }, agents: Object.values(byAgent), steps, superseded: [...supersededIds(dir, plan)], attention, last_activity: activity, activity_source: source };
 }
 
 // ---- 목록 ----

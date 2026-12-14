@@ -73,7 +73,7 @@ git push origin master --tags
 - 업데이트: `./setup.sh --update`
 - 워크플로우 검증: `./scripts/verify-workflow.sh`
 - CLAUDE.md 설치기 테스트: `node scripts/test-install-claude-md.mjs` (워크플로우 검증에 포함)
-- settings.json hook 설치기 테스트: `node scripts/test-install-settings.mjs` (워크플로우 검증에 포함)
+- settings.json hook 설치기 테스트: `node scripts/test-install-settings.mjs` (Plan 승인 hook 과 `--ensure-hook` 의 plan-status 활동 hook, 워크플로우 검증에 포함)
 - Notion 스크립트(`ult-notion.mjs`) 테스트: `node scripts/test-ult-notion.mjs` (mock Notion 서버·가짜 gh 사용, 네트워크 불필요, 워크플로우 검증에 포함)
 - Plan 진행 상태(`plan-status.mjs`, `lib/plan-status*.mjs`) 테스트: `node scripts/test-plan-status.mjs` (임시 디렉터리·실제 `git worktree` 사용, 네트워크 불필요, 워크플로우 검증에 포함)
 - 기계 리뷰 읽기 도구(`review-findings.mjs`) 테스트: `node scripts/test-review-findings.mjs` (gh 불필요, 워크플로우 검증에 포함)

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +171,41 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   let listed = ps.listTasks(store);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].lifecycle, '진행');
+  // 활동 기준: hook(기본)은 Step 갱신·touch 만, files 는 worktree 의 바뀐 파일과 마지막 커밋 시각도 본다
+  {
+    const dir = path.join(wt, 'tmp/plan-status');
+    const t0 = Date.now();
+    const later = (m) => new Date(t0 + m * 60000);
+    const meta = () => JSON.parse(readFileSync(path.join(first.dir, 'meta.json'), 'utf8'));
+    ps.transition(dir, { stepId: 's1', to: 'DONE', now: new Date(t0) });
+    ps.transition(dir, { stepId: 's2', to: 'IN_PROGRESS', now: new Date(t0) });
+    mkdirSync(path.join(wt, 'src'), { recursive: true });
+    writeFileSync(path.join(wt, 'src', 'work.txt'), 'x');
+    utimesSync(path.join(wt, 'src', 'work.txt'), later(15), later(15));
+    assert.equal(ps.activitySource(dir), 'hook');
+    assert.deepEqual(ps.analyze(dir, { now: later(17) }).attention.map((a) => a.flag), ['stalled'], 'hook 기준에서는 파일 변경을 활동으로 보지 않는다');
+    ps.setActivitySource(dir, 'files');
+    const filesInfo = ps.analyze(dir, { now: later(17.1) });
+    assert.equal(filesInfo.activity_source, 'files');
+    assert.deepEqual(filesInfo.attention, [], 'files 기준에서는 바뀐 파일의 수정 시각이 활동이다');
+    assert.equal(ps.link(wt, { store }).created, false);
+    assert.equal(meta().activity_source, 'files', '다시 link 해도 활동 기준을 지우지 않는다');
+    raises(() => ps.setActivitySource(dir, 'agent'), /활동 기준/);
+    // touch 는 하위 디렉터리에서도 위로 올라가 tmp/plan-status 를 찾는다
+    utimesSync(path.join(dir, 'activity.json'), new Date(t0 - 60000), new Date(t0 - 60000));
+    const before = JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity;
+    const touched = spawnSync(process.execPath, [cli, 'touch'], { cwd: path.join(wt, 'src'), encoding: 'utf8' });
+    assert.equal(touched.status, 0, touched.stderr);
+    const afterTouch = JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity;
+    assert.notEqual(afterTouch, before);
+    spawnSync(process.execPath, [cli, 'touch'], { cwd: wt, encoding: 'utf8' });
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity, afterTouch, '30초 안의 touch 는 다시 쓰지 않는다');
+    // CLI: activity 명령
+    const activityRun = spawnSync(process.execPath, [cli, 'activity', 'hook'], { cwd: wt, encoding: 'utf8' });
+    assert.equal(activityRun.status, 0, activityRun.stderr);
+    assert.equal(meta().activity_source, 'hook');
+    rmSync(path.join(wt, 'src'), { recursive: true });
+  }
   git(repo, 'worktree', 'remove', '--force', wt);
   assert.ok(existsSync(path.join(first.dir, 'plan.r1.json')), '워크트리 삭제 뒤에도 Plan 파일이 남는다');
   listed = ps.listTasks(store);
@@ -186,7 +221,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   writeFileSync(file, JSON.stringify(base));
   const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--dir', dir, '--store', store], { encoding: 'utf8' });
   const okRun = (...args) => { const r = run(...args); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  assert.match(okRun('init', '--file', file), /Plan 등록: r1/);
+  assert.match(okRun('init', '--file', file, '--activity', 'files'), /Plan 등록: r1 .*활동 기준: files/);
   okRun('step', 'start', 's1');
   const blocked = run('step', 'block', 's1', '--type', 'decision');
   assert.equal(blocked.status, 1);

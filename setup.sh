@@ -286,6 +286,14 @@ if command -v node &> /dev/null; then
         *)                 echo -e "${YELLOW}   ⚠ settings.json을 갱신하지 못했습니다. hook 을 수동으로 설정하세요:${NC}"
                            echo "     PostToolUse(ExitPlanMode) → node ~/.claude/hooks/copy-plan-on-accept.mjs" ;;
     esac
+    # plan-status 활동 기록 hook (tmp/plan-status 가 없는 곳에서는 아무것도 하지 않음)
+    PLAN_HOOK_RESULT=$(node "$SCRIPT_DIR/scripts/install-settings.mjs" "$SETTINGS_FILE" --ensure-hook PostToolUse '*' "node ~/.claude/scripts/plan-status.mjs touch" 2>&1) || PLAN_HOOK_RESULT="error"
+    case "$PLAN_HOOK_RESULT" in
+        hook-added)        echo -e "${GREEN}   ✓ settings.json에 plan-status 활동 hook 추가${NC}" ;;
+        hook-present)      ;;
+        *)                 echo -e "${YELLOW}   ⚠ plan-status 활동 hook 을 넣지 못했습니다. 수동으로 설정하세요:${NC}"
+                           echo "     PostToolUse(*) → node ~/.claude/scripts/plan-status.mjs touch" ;;
+    esac
 else
     echo -e "${YELLOW}   Node.js가 없어 settings.json 갱신을 건너뜁니다. (Node.js 20 이상 설치 후 다시 실행)${NC}"
 fi

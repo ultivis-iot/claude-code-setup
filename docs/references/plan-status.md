@@ -36,7 +36,8 @@
 셸에서는 dev-tools 가 정의하는 `plan-status` 함수를 쓴다. 에이전트·스크립트는 셸 함수를 읽지 않으므로 `node ~/.claude/scripts/plan-status.mjs`(Codex: `node ~/.codex/scripts/plan-status.mjs`)로 실행한다. 아래 예시의 `plan-status` 는 둘 중 하나를 뜻한다.
 
 ```text
-plan-status init --file plan.json                 # 개정 1 등록
+plan-status init --file plan.json [--activity files] # 개정 1 등록 (Hook 없는 에이전트는 --activity files)
+plan-status activity hook|files                   # 정체 판정의 활동 기준 변경
 plan-status step start s1                         # PENDING → IN_PROGRESS (선행 Step 이 DONE 이어야 함)
 plan-status step done s1 [--note 메모]
 plan-status step fail s1                          # 다시 start 하면 시도 횟수 증가
@@ -76,7 +77,16 @@ plan-status show [--json] | list [--json] | tui [--once]
 { "stall_minutes": 10, "long_minutes": 30 }
 ```
 
-정체 판정을 도구 호출 단위로 하려면 Claude Code `PostToolUse` hook 에 `node ~/.claude/scripts/plan-status.mjs touch` 를 추가한다(`tmp/plan-status` 가 없는 디렉터리에서는 아무것도 하지 않는다). 설치기는 이 hook 을 아직 넣지 않는다.
+### 활동 기준 (정체 판정)
+
+| 기준 | 대상 | 활동으로 보는 것 |
+|---|---|---|
+| `hook`(기본) | Claude Code | Step 갱신, 그리고 도구 호출마다 실행되는 `PostToolUse` hook 의 `touch` |
+| `files` | Hook 이 없는 에이전트(Codex, Kiro 등) | Step 갱신·`touch` 에 더해 worktree 의 바뀐 파일(추적·미추적, gitignore 제외, `tmp/plan-status` 제외) 수정 시각과 마지막 커밋 시각 |
+
+- Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다.
+- Hook 이 없는 에이전트는 Plan 을 등록할 때 `init --file plan.json --activity files` 로 등록한다. 나중에 바꿀 때는 `plan-status activity files|hook`.
+- `files` 기준은 파일을 읽기만 하는 조사 단계를 활동으로 보지 못한다. 그런 Step 은 `est_minutes` 를 넉넉히 두거나 중간에 `touch` 를 실행한다.
 
 ## TUI
 

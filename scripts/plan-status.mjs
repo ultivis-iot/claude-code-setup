@@ -11,7 +11,9 @@ const HELP = `plan-status <명령> [옵션]
 저장 위치 (기본: 현재 디렉터리의 tmp/plan-status, --dir 로 지정 가능)
   link [--worktree 경로]                   중앙 저장소를 만들고 <worktree>/tmp/plan-status 심볼릭 링크 생성
 Plan
-  init --file plan.json                    Plan 등록(개정 1). intent·steps 필수
+  init --file plan.json [--activity hook|files]
+                                           Plan 등록(개정 1). intent·steps 필수. Hook 이 없는 에이전트는 --activity files
+  activity hook|files                      정체 판정의 활동 기준 변경
   revise --file plan.json --reason 사유 [--approve]
                                            개정본 추가. Step 추가·삭제·문구 변경은 사용자 승인 필요(--approve)
   approve <개정번호> / reject <개정번호>   승인 대기 개정 처리
@@ -76,7 +78,13 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
   try {
     switch (command) {
       case 'link': { const r = ps.link(options.worktree || process.cwd()); io.out((r.created ? '연결: ' : '이미 연결됨: ') + r.linkPath + ' → ' + r.dir); return 0; }
-      case 'init': { const p = ps.initPlan(resolveDir(options), readInput(options.file)); io.out('Plan 등록: r' + p.revision + ' (' + p.steps.length + ' Step)'); return 0; }
+      case 'init': {
+        const dir = resolveDir(options);
+        const p = ps.initPlan(dir, readInput(options.file));
+        if (options.activity) ps.setActivitySource(dir, options.activity);
+        io.out('Plan 등록: r' + p.revision + ' (' + p.steps.length + ' Step), 활동 기준: ' + ps.activitySource(dir)); return 0;
+      }
+      case 'activity': { ps.setActivitySource(resolveDir(options), sub); io.out('활동 기준: ' + sub); return 0; }
       case 'revise': {
         const { plan, change } = ps.revisePlan(resolveDir(options), readInput(options.file), { reason: options.reason, approved: !!options.approve });
         if (plan.approval === 'approved') io.out('개정 r' + plan.revision + ' 적용 (' + (plan.revision_info.approved_by === 'auto' ? '자동 승인' : '사용자 승인') + ')');
@@ -91,7 +99,22 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         ps.transition(resolveDir(options), { stepId: third, to, agent: options.agent, type: options.type, reason: options.reason, note: options.note });
         io.out(third + ' → ' + to); return 0;
       }
-      case 'touch': { const dir = options.dir || path.join(process.cwd(), 'tmp', 'plan-status'); if (fs.existsSync(dir)) ps.touch(dir); return 0; }
+      case 'touch': {
+        // Hook 용: 현재 디렉터리에서 위로 올라가며 tmp/plan-status 를 찾는다. 없으면 아무것도 하지 않는다.
+        let dir = options.dir || null;
+        for (let cur = process.cwd(); !dir; cur = path.dirname(cur)) {
+          const candidate = path.join(cur, 'tmp', 'plan-status');
+          if (fs.existsSync(candidate)) dir = candidate;
+          else if (path.dirname(cur) === cur) break;
+        }
+        // 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 쓰지 않는다(정체 기준은 분 단위라 충분하고, 느린 디스크에서 호출마다 쓰기 비용을 줄인다).
+        if (dir && fs.existsSync(dir)) {
+          let recent = false;
+          try { recent = Date.now() - fs.statSync(path.join(dir, 'activity.json')).mtimeMs < 30000; } catch { /* 아직 없음 */ }
+          if (!recent) ps.touch(dir);
+        }
+        return 0;
+      }
       case 'show': {
         const info = ps.analyze(resolveDir(options));
         if (!info) throw new ps.PlanStatusError('Plan 이 없습니다');
