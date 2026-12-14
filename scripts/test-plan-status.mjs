@@ -698,7 +698,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   // 등록은 meta.json 만 쓴다. Plan 만 있으면 Plan 작성 중
   let r = imp.importWorktree(wt, { store, pullRequest: noPr, now: t(100) });
   assert.equal(r.phase, 'Plan 작성 중');
-  assert.deepEqual(readdirSync(key).filter((n) => n !== 'pr-cache.json'), ['meta.json'], 'Plan·상태 파일을 쓰지 않는다(PR 캐시만 더해질 수 있음)');
+  assert.deepEqual(readdirSync(key).filter((n) => n !== 'pr-cache.json' && n !== 'seen.json'), ['meta.json'], 'Plan·상태 파일을 쓰지 않는다(PR 캐시·마지막 활동 시각만 더해질 수 있음)');
   const meta = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
   assert.deepEqual(Object.keys(meta).sort(), ['activity_source', 'branch', 'created_at', 'imported_at', 'repo_path', 'schema_version', 'source', 'worktree_path']);
   assert.equal(meta.source, 'imported'); assert.equal(meta.activity_source, 'files'); assert.equal(meta.branch, '7-feature');
@@ -728,7 +728,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(info.story, '장치 API 이전');
   assert.equal(info.task.issue_url, 'https://example.invalid/o/r/issues/7');
   assert.equal(ps.listTasks(store, { now: t(clock += 1), pullRequest: pr }).find((x) => x.key === 'import-repo/import-wt').lifecycle, '종료');
-  assert.deepEqual(readdirSync(key).sort(), ['meta.json', 'pr-cache.json'], '조회는 PR 캐시 외에는 쓰지 않는다');
+  assert.deepEqual(readdirSync(key).filter((n) => n !== 'seen.json').sort(), ['meta.json', 'pr-cache.json'], '조회는 PR 캐시·마지막 활동 시각 외에는 쓰지 않는다');
   assert.equal(existsSync(path.join(wt, 'tmp/plan-status')), false, 'worktree 에는 링크를 만들지 않는다');
   assert.equal(git(wt, 'status', '--porcelain'), '', 'worktree 파일을 바꾸지 않는다');
   // 병합 없이 닫힌 PR 은 리뷰 반영을 시작하지 않은 것으로 본다
@@ -736,8 +736,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   info = look();
   assert.equal(info.phase, 'PR #12 닫힘(병합 안 됨)');
   assert.equal(steps(info).pr, 'DONE'); assert.equal(steps(info).review, 'PENDING');
-  // gh 가 실패하면 PR 없음으로 본다
+  // gh 가 실패하면 마지막으로 확인한 결과를 쓰고, 확인한 적이 없으면 PR 없음으로 본다
   pr = () => { throw new Error('gh 실패'); };
+  assert.equal(look().phase, 'PR #12 닫힘(병합 안 됨)');
+  rmSync(path.join(key, 'pr-cache.json'));
   assert.equal(look().phase, '검증 중');
   // Plan 문서를 PR 뒤에 고쳐도 시각 순서가 뒤집히지 않는다
   utimesSync(path.join(wt, 'tmp/current-plan.md'), t(150), t(150));
@@ -1098,6 +1100,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
 {
   const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
   const imp = await import('./lib/plan-status-import.mjs');
+  const PR_CACHE_MS_T = imp.PR_CACHE_MS;
   const store = path.join(temporary, 'r5-store');
   const repo = path.join(temporary, 'r5-repo');
   mkdirSync(repo);
@@ -1125,7 +1128,24 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const oldTask = find({ pullRequest: merged, now })(keyOf(old));
   assert.equal(oldTask.lifecycle, '종료');
   assert.ok(oldTask.last_activity && new Date(oldTask.last_activity) > new Date(now.getTime() - 86400000), '병합 시각을 활동으로 본다: ' + oldTask.last_activity);
-  assert.deepEqual(ps.prune(store, { days: 30, now, pullRequest: merged }).map((x) => x.key).filter((k) => k === keyOf(old)), [], '최근 병합 기록은 고르지 않는다');
+  // 같은 날 등록하고 40일 전에 병합한 기록과 나란히, 캐시 없이 prune 자체의 PR 조회로 고른다
+  const older = mk('r5-older', '9-older');
+  imp.importWorktree(older, { store, pullRequest: () => null, now: longAgo });
+  git(repo, 'worktree', 'remove', '--force', older);
+  for (const k of [keyOf(old), keyOf(older)]) for (const f of ['pr-cache.json', 'seen.json']) rmSync(path.join(store, k, f), { force: true });
+  const byBranch = (_cwd, branch) => (branch === '9-older' ? { number: 8, state: 'MERGED', createdAt: new Date(longAgo.getTime() + 3600000).toISOString(), mergedAt: new Date(longAgo.getTime() + 7200000).toISOString() } : merged());
+  const pickedKeys = ps.prune(store, { days: 30, now: new Date(now.getTime() + 1000), pullRequest: byBranch }).map((x) => x.key);
+  assert.ok(pickedKeys.includes(keyOf(older)), '오래전에 병합한 기록은 고른다: ' + pickedKeys);
+  assert.ok(!pickedKeys.includes(keyOf(old)), '최근 병합 기록은 고르지 않는다: ' + pickedKeys);
+  // PR 을 한 번도 확인하지 못한 기록은 --include-stopped 여도 고르지 않는다
+  for (const f of ['pr-cache.json', 'seen.json']) rmSync(path.join(store, keyOf(older), f), { force: true });
+  const failing = () => undefined;
+  const unknown = ps.prune(store, { days: 30, includeStopped: true, now: new Date(now.getTime() + 2000), pullRequest: failing }).map((x) => x.key);
+  assert.ok(!unknown.includes(keyOf(older)), 'PR 조회 실패 기록은 고르지 않는다: ' + unknown);
+  // 조회에 실패해도 마지막으로 확인한 결과(캐시)를 쓴다
+  ps.prune(store, { days: 30, now: new Date(now.getTime() + 3000), pullRequest: byBranch });
+  const kept = find({ pullRequest: failing, now: new Date(now.getTime() + 3000 + PR_CACHE_MS_T + 1000) })(keyOf(older));
+  assert.equal(kept.lifecycle, '종료', '실패하면 마지막 확인 결과'); assert.equal(kept.pr_known, true);
 
   // mergedAt 이 null 이면 리뷰 종료는 PR 생성 시각
   const nul = mk('r5-null', '10-null');
@@ -1157,6 +1177,16 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   writeFileSync(path.join(dirty, 'f'), 'changed');
   for (let i = 0; i < 50; i++) writeFileSync(path.join(dirty, 'tmp', 'out-' + i + '.txt'), 'x');
   assert.match(find({ pullRequest: () => null, now: new Date(now.getTime() + 40000) })(keyOf(dirty)).phase, /구현 중/);
+  // 스테이징한 뒤 작업 파일만 HEAD 내용으로 되돌려도 스테이징된 변경을 센다
+  const staged = mk('r5-staged', '13-staged');
+  imp.importWorktree(staged, { store, pullRequest: () => null, now });
+  writeFileSync(path.join(staged, 'f'), 'staged'); git(staged, 'add', 'f'); writeFileSync(path.join(staged, 'f'), 'x');
+  assert.match(find({ pullRequest: () => null, now: new Date(now.getTime() + 45000) })(keyOf(staged)).phase, /구현 중/, '스테이징된 변경');
+  // 링크 없이 가져온 worktree 에서 show 는 중앙 저장소의 이 worktree 기록을 읽는다(쓰기 명령은 링크가 필요)
+  const shown = spawnSync(process.execPath, [cli, 'show', '--json'], { cwd: staged, encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+  assert.equal(shown.status, 0, shown.stderr); assert.equal(JSON.parse(shown.stdout).source, 'imported');
+  const wrote = spawnSync(process.execPath, [cli, 'step', 'start', 'r1'], { cwd: staged, encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+  assert.equal(wrote.status, 1, '쓰기 명령은 링크 없이 멈춘다');
 
   // 예전 형식 기록(Plan·상태 저장)은 worktree 가 사라지면 저장된 Plan 을 보여 준다
   const legacy = mk('r5-legacy', '14-legacy');
@@ -1169,6 +1199,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   git(repo, 'worktree', 'remove', '--force', legacy);
   const lt = find({ pullRequest: () => null, now: new Date(now.getTime() + 50000) })(keyOf(legacy));
   assert.equal(lt.intent, '저장된 의도'); assert.equal(lt.source, 'imported'); assert.equal(lt.alive, false);
+  assert.equal(lt.phase, '저장된 상태(worktree 없음)', '파일 추정 단계와 섞지 않는다');
   // 같은 기록의 PR 이 병합되면 저장된 상태가 아니라 추정 결과로 종료가 된다
   rmSync(path.join(ldir, 'pr-cache.json'), { force: true });
   const lMerged = () => ({ number: 14, state: 'MERGED', createdAt: new Date(now.getTime() - 3600000).toISOString(), mergedAt: new Date(now.getTime() - 60000).toISOString() });
@@ -1181,13 +1212,21 @@ if (process.platform !== 'win32') {
   const imp = await import('./lib/plan-status-import.mjs');
   const bin = path.join(temporary, 'slow-gh-bin');
   mkdirSync(bin);
-  writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  // SIGTERM 을 무시하는 gh 래퍼도 끊는다
+  writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ntrap "" TERM\nsleep 30\n', { mode: 0o755 });
   const savedPath = process.env.PATH;
   process.env.PATH = bin + path.delimiter + savedPath;
   const started = Date.now();
-  try { assert.equal(imp.ghPullRequest(temporary, 'x'), null); } finally { process.env.PATH = savedPath; }
-  const took = Date.now() - started;
-  assert.ok(took >= imp.GH_TIMEOUT_MS - 500 && took < imp.GH_TIMEOUT_MS + 5000, 'gh 를 5초에 끊는다: ' + took + 'ms');
+  let second;
+  try {
+    assert.equal(imp.ghPullRequest(temporary, 'x'), undefined, '조회하지 못함');
+    const took = Date.now() - started;
+    assert.ok(took >= imp.GH_TIMEOUT_MS - 500 && took < imp.GH_TIMEOUT_MS + 5000, 'gh 를 5초에 끊는다: ' + took + 'ms');
+    const again = Date.now();
+    assert.equal(imp.ghPullRequest(temporary, 'y'), undefined);
+    second = Date.now() - again;
+  } finally { process.env.PATH = savedPath; }
+  assert.ok(second < 1000, '시간 초과 뒤 1분 동안은 gh 를 부르지 않는다: ' + second + 'ms');
 
   const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
   const store = path.join(temporary, 'r6-store');

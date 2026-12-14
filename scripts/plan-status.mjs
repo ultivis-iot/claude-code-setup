@@ -68,9 +68,23 @@ export function renderShow(info, title = '') {
 }
 
 // --dir 이 없으면 현재 worktree 의 tmp/plan-status(link 로 만든 링크)를 쓴다. 없으면 만들지 않고 멈춘다(메인 체크아웃 등에 실수로 쓰지 않게).
-function resolveDir(options) {
+// readOnly(show): 링크가 없으면 wbs import 로 등록한 이 worktree 의 기록(같은 경로·같은 브랜치)을 중앙 저장소에서 찾아 읽는다.
+function importedRecordOf(cwd) {
+  try {
+    const worktree = fs.realpathSync(cwd);
+    const { key } = ps.resolveKey(worktree);
+    const dir = path.join(ps.storeRoot(), key);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+    if (meta?.source !== 'imported' || meta.worktree_path !== worktree) return null;
+    if (meta.branch && meta.branch !== ps.currentBranch(worktree)) return null;
+    return ps.isInsideStore(dir) ? dir : null;
+  } catch { return null; }
+}
+function resolveDir(options, { readOnly = false } = {}) {
   if (options.dir) return options.dir;
   const dir = path.join(process.cwd(), 'tmp', 'plan-status');
+  const imported = readOnly && !fs.existsSync(dir) ? importedRecordOf(process.cwd()) : null;
+  if (imported) return imported;
   if (!fs.existsSync(dir)) throw new ps.PlanStatusError(dir + ' 이(가) 없습니다. 작업 worktree 루트에서 실행하거나 먼저 plan-status link 를 실행하세요');
   // 저장소에 커밋된, 다른 곳을 가리키는 링크를 따라 쓰지 않는다
   if (!ps.isInsideStore(dir)) throw new ps.PlanStatusError(dir + ' 이(가) 중앙 저장소(' + ps.storeRoot() + ')를 가리키지 않습니다. plan-status link 로 다시 연결하거나 --dir 로 지정하세요');
@@ -142,7 +156,7 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         return 0;
       }
       case 'show': {
-        const info = ps.analyze(resolveDir(options));
+        const info = ps.analyze(resolveDir(options, { readOnly: true }));
         if (!info) throw new ps.PlanStatusError('Plan 이 없습니다');
         io.out(options.json ? JSON.stringify(info, null, 2) : renderShow(info)); return 0;
       }

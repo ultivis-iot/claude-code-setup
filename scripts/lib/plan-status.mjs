@@ -271,6 +271,7 @@ function initPlanLocked(dir, input, now, context) {
     for (const p of planFiles(dir)) fs.rmSync(p.file);
     fs.rmSync(path.join(dir, 'status'), { recursive: true, force: true });
     fs.rmSync(path.join(dir, 'pr-cache.json'), { force: true });
+    fs.rmSync(path.join(dir, 'seen.json'), { force: true });
     const { source: _s, imported_at: _i, ...rest } = meta;
     atomicWrite(path.join(dir, 'meta.json'), rest);
   }
@@ -489,8 +490,11 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     const prMerged = derived.merged.review?.state === 'DONE';
     const stored = !derived.alive && !prMerged && currentPlan(dir);
     const storedTouched = stored ? readJson(path.join(dir, 'activity.json'))?.last_activity : null;
-    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: [storedTouched, derived.lastEvent].filter(Boolean).sort().pop() || null, now, thresholds }), source: 'imported', phase: derived.phase, alive: false };
-    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), source: 'imported', phase: derived.phase, alive: derived.alive };
+    // 저장된 상태를 보여 줄 때 단계 이름은 PR 이 있으면 PR 상태, 없으면 저장된 기록이라는 표시(파일에서 추정한 단계와 섞지 않는다)
+    const storedPhase = derived.merged.pr ? derived.phase : '저장된 상태(worktree 없음)';
+    const common = { source: 'imported', pr_known: derived.prKnown };
+    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: [storedTouched, derived.lastEvent].filter(Boolean).sort().pop() || null, now, thresholds }), ...common, phase: storedPhase, alive: false };
+    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), ...common, phase: derived.phase, alive: derived.alive };
   }
   const plan = currentPlan(dir);
   if (!plan) return null;
@@ -526,9 +530,11 @@ function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
 
 // ---- 정리 ----
 // 끝난(또는 worktree 가 지워진 채 멈춘) Task 기록 중 마지막 활동이 days 일보다 오래된 것을 고른다. apply 일 때만 지운다.
-export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date() } = {}) {
+// 가져온 기록 중 PR 을 한 번도 확인하지 못한 것(gh 실패·시간 초과)은 병합 여부를 몰라 고르지 않는다.
+export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date(), pullRequest } = {}) {
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
-  const picked = listTasks(store, { now }).filter((t) => {
+  const picked = listTasks(store, { now, ...(pullRequest ? { pullRequest } : {}) }).filter((t) => {
+    if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
     return last && (now - new Date(last)) / 86400000 > days;

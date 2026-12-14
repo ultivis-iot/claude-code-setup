@@ -94,7 +94,7 @@ writeFileSync(join(GHDIR, "state.json"), JSON.stringify({ next: 100, issues: [{ 
 const FAKE_GH = join(HERE, "test-ult-notion-fake-gh.mjs");
 const baseEnv = () => {
   const e = { ...process.env, PATH: SHIMPATH, HOME, USERPROFILE: HOME, NOTION_API_BASE: mock.base, NOTION_TOKEN: "tok-env", ULT_GH_BIN: FAKE_GH, ULT_GIT_BIN: FAKE_GIT, FAKE_GIT_BARE: BARE, FAKE_GH_DIR: GHDIR, WORKTREE_ROOT: WT,
-    ULT_NOTION_RETRY_BASE_MS: "5", ULT_NOTION_TEMPLATE_POLL_MS: "40", GIT_TERMINAL_PROMPT: "0", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+    PLAN_STATUS_STORE: join(ROOT, "plan-status-store"), ULT_NOTION_RETRY_BASE_MS: "5", ULT_NOTION_TEMPLATE_POLL_MS: "40", GIT_TERMINAL_PROMPT: "0", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
   for (const k of ["WORKFLOW_HOME", "APP_HOME", "WORKFLOW_CONFIG_JSON", "WORKFLOW_DEV_TOOLS_DIR", "WORKFLOW_CACHE_DIR", "ULT_NOTION_TEMPLATE_WAIT_SECONDS"]) delete e[k];
   return e;
 };
@@ -608,9 +608,10 @@ try {
       const metaFile = join(wn.json.plan_status_dir, "meta.json");
       const meta = JSON.parse(readFileSync(metaFile, "utf8"));
       writeFileSync(metaFile, JSON.stringify({ ...meta, branch: "feat/other-999" }));
-      const wf = flowRun(["wt-add", "--branch", "feat/env-903"]);
+      let wf;
+      try { wf = flowRun(["wt-add", "--branch", "feat/env-903"]); } finally { writeFileSync(metaFile, JSON.stringify(meta)); }
       check("wt-add: 연결 실패 사유를 plan_status_error 와 stderr 로 알린다", wf.code === 0 && wf.json?.worktree === we.json.worktree && wf.json?.plan_status_dir === "" && /다른 브랜치\(feat\/other-999\)/.test(wf.json?.plan_status_error || "") && /plan-status 연결 실패/.test(wf.all), wf.all);
-      writeFileSync(metaFile, JSON.stringify(meta));
+      check("wt-add: plan-status 기록은 테스트 임시 디렉터리 안에 만든다", wn.json.plan_status_dir.startsWith(join(ROOT, "plan-status-store")), wn.json.plan_status_dir);
     }
     // story-eval: Notion 상태가 완료인 Task 는 선행 Task 가 끝나지 않았어도 Done
     const se = flowRun(["story-eval", "--out-dir", join(ROOT, "story-eval"), "--input", JSON.stringify({ source: "notion", story: { title: "S" }, tasks: [{ notion_task_id: "t1", name: "완료된 Task", status: "완료", issue_url: "", parent_task_ids: ["p1"], parents: [] }] })]);
