@@ -1169,6 +1169,11 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   git(repo, 'worktree', 'remove', '--force', legacy);
   const lt = find({ pullRequest: () => null, now: new Date(now.getTime() + 50000) })(keyOf(legacy));
   assert.equal(lt.intent, '저장된 의도'); assert.equal(lt.source, 'imported'); assert.equal(lt.alive, false);
+  // 같은 기록의 PR 이 병합되면 저장된 상태가 아니라 추정 결과로 종료가 된다
+  rmSync(path.join(ldir, 'pr-cache.json'), { force: true });
+  const lMerged = () => ({ number: 14, state: 'MERGED', createdAt: new Date(now.getTime() - 3600000).toISOString(), mergedAt: new Date(now.getTime() - 60000).toISOString() });
+  const lm = find({ pullRequest: lMerged, now: new Date(now.getTime() + 60000) })(keyOf(legacy));
+  assert.equal(lm.lifecycle, '종료', '병합된 예전 형식 기록은 종료'); assert.equal(lm.progress.done, lm.progress.total);
 }
 
 // gh 가 응답하지 않으면 5초에 끊고 PR 없음으로 본다. 내용이 같고 수정 시각만 바뀐 파일은 변경으로 세지 않는다
