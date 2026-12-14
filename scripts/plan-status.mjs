@@ -91,7 +91,8 @@ function resolveDir(options, { readOnly = false } = {}) {
   return dir;
 }
 
-export function main(argv, io = { out: (s) => console.log(s), err: (s) => console.error(s) }) {
+// PR 을 보여 주는 명령(list·show·tui --once·import·prune)은 비동기 조회를 기다려야 해서 main 은 Promise(종료 코드)를 돌려준다
+export async function main(argv, io = { out: (s) => console.log(s), err: (s) => console.error(s) }) {
   const { positional, options } = parse(argv);
   if (options.store) process.env.PLAN_STATUS_STORE = options.store;
   const [command, sub, third] = positional;
@@ -156,14 +157,14 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         return 0;
       }
       case 'show': {
-        const info = ps.analyze(resolveDir(options, { readOnly: true }));
+        const info = await ps.analyzeAsync(resolveDir(options, { readOnly: true }));
         if (!info) throw new ps.PlanStatusError('Plan 이 없습니다');
         io.out(options.json ? JSON.stringify(info, null, 2) : renderShow(info)); return 0;
       }
-      case 'tui': { runTui({ once: !!options.once }); return 0; }
+      case 'tui': { await runTui({ once: !!options.once }); return 0; }
       case 'prune': {
         const days = options.days === undefined ? 30 : Number(options.days);
-        const picked = ps.prune(ps.storeRoot(), { days, includeStopped: !!options['include-stopped'], apply: !!options.yes });
+        const picked = await ps.prune(ps.storeRoot(), { days, includeStopped: !!options['include-stopped'], apply: !!options.yes });
         if (!picked.length) { io.out('정리할 기록이 없습니다 (' + days + '일 기준)'); return 0; }
         for (const p of picked) io.out(ps.clean((options.yes ? '삭제: ' : '대상: ') + p.lifecycle + '  ' + p.key + '  마지막 활동 ' + (p.last_activity || '-')));
         if (!options.yes) io.out('지우려면 --yes 를 붙여 다시 실행하세요');
@@ -174,13 +175,13 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         let failed = 0;
         for (const target of targets) {
           let r;
-          try { r = importWorktree(target, { store: ps.storeRoot() }); } catch (e) { failed++; io.err(ps.clean('오류: ' + target + ': ' + e.message)); continue; }
+          try { r = await importWorktree(target, { store: ps.storeRoot() }); } catch (e) { failed++; io.err(ps.clean('오류: ' + target + ': ' + e.message)); continue; }
           io.out(ps.clean(r.skipped ? '건너뜀  ' + r.worktree + '  (' + r.skipped + ')' : '가져옴  ' + r.key + '  ' + r.phase));
         }
         return failed ? 1 : 0;
       }
       case 'list': {
-        const tasks = ps.listTasks();
+        const tasks = await ps.listTasksAsync();
         if (options.json) { io.out(JSON.stringify(tasks, null, 2)); return 0; }
         if (!tasks.length) { io.out('등록된 Plan 이 없습니다'); return 0; }
         for (const t of tasks) io.out(ps.clean(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.source === 'imported' ? '  [추정] ' + t.phase : '') + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : '')));
@@ -194,4 +195,4 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
