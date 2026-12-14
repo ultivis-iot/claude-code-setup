@@ -137,6 +137,7 @@ wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro
 - 마지막 활동 시각(`last_activity`)은 관찰한 Plan 문서·검증 스냅샷·handoff 수정 시각, 마지막 커밋, PR 생성·병합 시각 중 가장 늦은 것이다. 관찰한 가장 늦은 시각은 기록 디렉터리의 `seen.json` 에 남겨, worktree 가 사라진 뒤에도 그 시각을 쓴다. `prune` 은 이 시각으로 30일을 세고, PR 을 한 번도 확인하지 못한 가져온 기록(병합 여부를 모름)은 고르지 않는다.
 - 에이전트가 `init` 으로 직접 등록한 기록은 덮어쓰지 않는다. 가져온 등록이 있는 worktree 에서 에이전트가 `init` 을 실행하면 `meta.json` 의 `source`·`imported_at` 만 지우고 정상 기록으로 시작한다(활동 기준 등은 유지). 등록과 `init` 은 같은 잠금을 써서 서로 덮어쓰지 않는다. `link` 만 하고 Plan 이 없는 상태도 가져오기로 등록할 수 있다.
 - `list` 는 가져온 기록 뒤에 `[추정] <단계>` 를 붙인다. `list --json`·`show --json` 에는 `source: "imported"`, `phase` 가 들어간다. `import` 는 `tmp/plan-status` 링크를 만들지 않는다. 링크가 없는 worktree 에서 `show` 는 중앙 저장소에서 이 worktree(같은 경로·같은 브랜치)의 가져온 기록을 찾아 읽는다. 쓰기 명령(`step` 등)은 링크가 필요하다.
+- `list --json`·`show --json` 의 Task 마다 `pull_request: { number, state, url }`(PR 이 없거나 확인하지 못하면 `null`)가 들어간다. 가져온 기록은 추정에 쓰는 PR 조회 결과를, hook 으로 기록한 Task 는 `meta.json` 에 `branch` 와 worktree(없으면 메인 체크아웃)가 있을 때 같은 조회(`gh pr list --json number,state,url,createdAt,mergedAt`, 1분 캐시 `pr-cache.json`, 5초 제한, 실패하면 마지막 캐시)를 쓴다. `gh` 를 쓸 수 없으면 `null` 이다. TUI 의 Task 줄은 `#이슈 PR #N` 을 붙이고 Task 플랜 화면은 PR 상태와 URL 을 보여 준다.
 
 ## 제한 사항
 

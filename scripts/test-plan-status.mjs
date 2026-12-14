@@ -1271,5 +1271,54 @@ if (process.platform !== 'win32') {
   assert.equal(task.lifecycle, '종료'); assert.equal(task.pr_known, true); assert.match(task.phase, /병합됨/);
 }
 
+// Task 별 pull_request: 가져온 기록·hook 기록 모두 { number, state, url } 또는 null
+{
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const imp = await import('./lib/plan-status-import.mjs');
+  const store = path.join(temporary, 'pr-store');
+  const repo = path.join(temporary, 'pr-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const mkWt = (name, branch) => {
+    const wt = path.join(temporary, name);
+    git(repo, 'worktree', 'add', '-q', '-b', branch, wt);
+    mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+    writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n' + name + '\n\n## 범위\n\n1. 하나\n');
+    return wt;
+  };
+  const nowT = new Date();
+  const prInfo = () => ({ number: 21, state: 'OPEN', url: 'https://example.invalid/o/r/pull/21', createdAt: new Date(nowT.getTime() - 3600000).toISOString(), mergedAt: null });
+  const expected = { number: 21, state: 'OPEN', url: 'https://example.invalid/o/r/pull/21' };
+  // 가져온 기록
+  const w = mkWt('pr-imp-wt', '21-imp');
+  imp.importWorktree(w, { store, pullRequest: () => null, now: nowT });
+  const key = 'pr-repo/pr-imp-wt';
+  rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+  const hit = ps.listTasks(store, { now: new Date(nowT.getTime() + 1000), pullRequest: prInfo }).find((x) => x.key === key);
+  assert.deepEqual(hit.pull_request, expected);
+  rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+  const none = ps.listTasks(store, { now: new Date(nowT.getTime() + 2000), pullRequest: () => undefined }).find((x) => x.key === key);
+  assert.equal(none.pull_request, null, 'gh 를 못 쓰면 null');
+  // hook 으로 기록한 Task: meta 에 branch·worktree 가 있으면 같은 조회와 캐시를 쓴다
+  const nw = mkWt('pr-native-wt', '22-native');
+  const nativeDir = path.join(store, 'pr-repo', 'pr-native-wt');
+  ps.initPlan(nativeDir, { intent: '네이티브', steps: [{ id: 'a', title: 'a' }] }, nowT);
+  const metaFile = path.join(nativeDir, 'meta.json');
+  writeFileSync(metaFile, JSON.stringify({ schema_version: 1, branch: '22-native', worktree_path: nw, repo_path: repo }));
+  const seenB = [];
+  assert.deepEqual(ps.analyze(nativeDir, { now: nowT, store, pullRequest: (_c, b) => { seenB.push(b); return prInfo(); } }).pull_request, expected);
+  assert.deepEqual(seenB, ['22-native']);
+  assert.deepEqual(ps.analyze(nativeDir, { now: new Date(nowT.getTime() + 1000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request, expected, '1분 안에는 캐시');
+  const { branch: _b, ...noBranch } = JSON.parse(readFileSync(metaFile, 'utf8'));
+  writeFileSync(metaFile, JSON.stringify(noBranch));
+  assert.equal(ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => { throw new Error('조회하면 안 된다'); } }).pull_request, null, 'branch 가 없으면 조회하지 않고 null');
+  // TUI 의 Task 줄
+  const tui = await import('./lib/plan-status-tui.mjs');
+  const rows = ps.listTasks(store, { now: new Date(nowT.getTime() + 120000), pullRequest: prInfo });
+  assert.match(tui.render(rows, tui.initState({ mode: 'table' }), { width: 140, height: 30, color: false, now: nowT }).join('\n'), /pr-imp-wt\s+PR #21/);
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');

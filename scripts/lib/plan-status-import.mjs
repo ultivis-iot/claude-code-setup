@@ -35,7 +35,7 @@ export function parsePlanDoc(doc) {
 let ghDownUntil = 0;
 export function ghPullRequest(cwd, branch) {
   if (Date.now() < ghDownUntil) return undefined;
-  const r = spawnSync('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,createdAt,mergedAt'], { cwd, encoding: 'utf8', timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
+  const r = spawnSync('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,createdAt,mergedAt'], { cwd, encoding: 'utf8', timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
   if (r.error?.code === 'ETIMEDOUT' || r.signal) { ghDownUntil = Date.now() + PR_CACHE_MS; return undefined; }
   if (r.status !== 0) return undefined;
   try { return JSON.parse(r.stdout)[0] || null; } catch { return undefined; }
@@ -60,7 +60,7 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
 
 // PR 조회 결과를 1분 캐시한다. 캐시 파일은 중앙 저장소 안일 때만 쓰고, 읽기·쓰기 실패는 무시한다.
 // 조회하지 못하면(undefined·예외) 캐시를 바꾸지 않고 마지막으로 확인한 결과를 쓴다. 확인한 적도 없으면 known: false 다.
-function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) {
+export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) {
   const file = path.join(dir, 'pr-cache.json');
   const cached = readJson(file);
   const sameBranch = cached && cached.branch === branch;
@@ -78,6 +78,20 @@ function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) {
     catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
   }
   return { pr, known: true };
+}
+
+// list·show --json 의 Task 별 pull_request: { number, state, url }, PR 이 없거나 확인하지 못했으면 null.
+export function pullRequestRef(pr) {
+  return pr && Number.isInteger(pr.number) ? { number: pr.number, state: pr.state, url: typeof pr.url === 'string' && pr.url ? pr.url : null } : null;
+}
+
+// hook 으로 기록한(source 가 imported 가 아닌) Task 의 PR. meta 에 branch 와 조회할 곳(worktree, 없으면 메인 체크아웃)이 있어야 조회하고,
+// 가져온 기록과 같은 1분 캐시·5초 시간 제한·실패 시 마지막 캐시를 쓴다. gh 를 쓸 수 없으면 null.
+export function nativePullRequest(dir, meta, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest } = {}) {
+  const branch = text(meta.branch);
+  const cwd = [meta.worktree_path, meta.repo_path].find((p) => typeof p === 'string' && p && fs.existsSync(p)) || null;
+  if (!branch || !cwd) return null;
+  return pullRequestRef(cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }).pr);
 }
 
 // 관찰한 마지막 활동 시각을 기록 디렉터리의 seen.json 에 남긴다(worktree 가 사라진 뒤에도 prune 이 그 시각을 쓰게). 더 늦을 때만 쓴다.
@@ -195,5 +209,5 @@ function derive(dir, meta, { now, store, pullRequest }) {
   const lastCommit = alive ? validDate(run('git', ['log', '-1', '--format=%cI'], worktree)) : null;
   const observed = [planDoc ? mtime(planDoc) : null, snapshot ? mtime(snapshot) : null, handoffMd ? mtime(handoffMd) : null, lastCommit, prAt, mergedAt].filter((d) => d && Number.isFinite(d.getTime()) && d <= now);
   const lastEvent = rememberSeen(dir, store, observed.length ? new Date(Math.max(...observed.map((d) => d.getTime()))).toISOString() : null);
-  return { plan, merged, phase, alive, lastEvent, prKnown: lookup.known };
+  return { plan, merged, phase, alive, lastEvent, prKnown: lookup.known, pr };
 }

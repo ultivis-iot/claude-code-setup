@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { deriveImported } from './plan-status-import.mjs';
+import { deriveImported, nativePullRequest, pullRequestRef } from './plan-status-import.mjs';
 
 export const BLOCK_TYPES = ['decision', 'dependency', 'external', 'error'];
 export const DEFAULT_THRESHOLDS = { stallMinutes: 10, longMinutes: 30 };
@@ -493,12 +493,12 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     // 저장된 상태를 보여 줄 때 단계 이름은 PR 이 있으면 PR 상태, 없으면 저장된 기록이라는 표시(파일에서 추정한 단계와 섞지 않는다)
     const storedPhase = derived.merged.pr ? derived.phase : '저장된 상태(worktree 없음)';
     const common = { source: 'imported', pr_known: derived.prKnown };
-    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: [storedTouched, derived.lastEvent].filter(Boolean).sort().pop() || null, now, thresholds }), ...common, phase: storedPhase, alive: false };
-    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), ...common, phase: derived.phase, alive: derived.alive };
+    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: [storedTouched, derived.lastEvent].filter(Boolean).sort().pop() || null, now, thresholds }), ...common, phase: storedPhase, alive: false, pull_request: pullRequestRef(derived.pr) };
+    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), ...common, phase: derived.phase, alive: derived.alive, pull_request: pullRequestRef(derived.pr) };
   }
   const plan = currentPlan(dir);
   if (!plan) return null;
-  return summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds });
+  return { ...summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds }), pull_request: nativePullRequest(dir, meta, { now, store, ...(pullRequest ? { pullRequest } : {}) }) };
 }
 function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
   const source = meta.activity_source || 'hook';

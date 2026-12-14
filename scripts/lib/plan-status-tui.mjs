@@ -196,7 +196,8 @@ export function segments(steps, width, { color = false } = {}) {
   if (parts.length > room) parts = [...parts.slice(0, Math.max(0, room - 1)), ['…', 'dim']];
   return [...head, ...parts];
 }
-const taskName = (t) => { const issue = /\/(\d+)\/?$/.exec(t.task?.issue_url || ''); return t.key.split('/').slice(1).join('/') + (issue ? '  #' + issue[1] : ''); };
+// Task 이름 뒤에 '#이슈 PR #N' 을 짧게 붙인다(이슈 URL·pull_request 가 없으면 생략)
+const taskName = (t) => { const issue = /\/(\d+)\/?$/.exec(t.task?.issue_url || ''); const pr = t.pull_request?.number; return t.key.split('/').slice(1).join('/') + (issue || pr ? '  ' + [issue ? '#' + issue[1] : '', pr ? 'PR #' + pr : ''].filter(Boolean).join(' ') : ''); };
 function current(steps, label = (s) => s.id + ' ' + s.title) {
   const active = steps.filter((s) => ACTIVE.includes(s.state));
   if (active.length) return label(active[0]) + (active.length > 1 ? ' 외 ' + (active.length - 1) : '');
@@ -449,6 +450,7 @@ function planPage(state, tasks, width) {
   const parent = state.pages.length > 1 ? state.pages[state.pages.length - 2] : null;
   L.push({ parts: [[' ' + (t.task?.title || taskName(t)), 'bold']] });
   L.push({ parts: [[' Issue  ', 'dim'], [t.task?.issue_url || '(없음)', '']] });
+  if (t.pull_request) L.push({ parts: [[' PR     ', 'dim'], ['#' + t.pull_request.number + ' ' + t.pull_request.state + (t.pull_request.url ? '  ' + t.pull_request.url : ''), '']] });
   L.push({ parts: [[' 개정  ', 'dim'], ['r' + t.revision, ''], ['    대기 개정  ', 'dim'], [t.pending_revisions.length ? t.pending_revisions.length + '건 (r' + t.pending_revisions.join(', r') + ')' : '없음', t.pending_revisions.length ? 'yellow' : '']] });
   blank();
   L.push({ parts: [[' 의도', 'blue']] });
