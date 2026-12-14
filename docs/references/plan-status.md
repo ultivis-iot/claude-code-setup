@@ -82,12 +82,13 @@ plan-status show [--json] | list [--json] | tui [--once]
 | 기준 | 대상 | 활동으로 보는 것 |
 |---|---|---|
 | `hook`(기본) | Claude Code | Step 갱신, 그리고 도구 호출마다 실행되는 `PostToolUse` hook 의 `touch` |
-| `files` | Hook 이 없는 에이전트(Codex, Kiro 등) | Step 갱신·`touch` 에 더해 worktree 의 바뀐 파일(추적·미추적, gitignore 제외, `tmp/plan-status` 제외) 수정 시각과 마지막 커밋 시각 |
+| `files` | Hook 이 없는 에이전트(Codex 등) | Step 갱신·`touch` 에 더해 worktree 의 바뀐 파일(추적·미추적, gitignore 제외, `tmp/plan-status` 제외) 수정 시각과 마지막 커밋 시각 |
 
-- Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 hook 입력(stdin JSON)의 `cwd`, 없으면 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다.
+- Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 hook 입력(stdin JSON)의 `cwd`, 없으면 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다. 모든 저장소에서 실행되므로, 찾은 `tmp/plan-status` 의 실제 경로가 중앙 저장소 아래일 때만 쓴다(저장소에 커밋된, 다른 곳을 가리키는 링크는 따라가지 않음).
+- Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로, 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있을 때만 쓸 수 있다.
 - Hook 이 없는 에이전트는 Plan 을 등록할 때 `init --file plan.json --activity files` 로 등록한다. 나중에 바꿀 때는 `plan-status activity files|hook`.
 - `files` 기준은 파일을 읽기만 하는 조사 단계를 활동으로 보지 못한다. 그런 Step 은 `est_minutes` 를 넉넉히 두거나 중간에 `touch` 를 실행한다.
 
 ## TUI
 
-`plan-status tui` 는 모든 Task 를 `Task → Sub-agent → Step` 트리로 보여주고 1초마다 다시 읽는다. ↑↓(j/k) 이동, →/Enter 펼침, ← 접기·부모로, `a` 주의 항목만, `q` 종료. 끝난 Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
+`plan-status tui` 는 모든 Task 를 `Task → Sub-agent → Step` 트리로 보여주고 1초마다 다시 읽는다. ↑↓(j/k) 이동, →/Enter 펼침, ← 접기·부모로, `a` 주의 항목만, `r` 즉시 새로고침, `q` 종료. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.

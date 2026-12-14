@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, utimesSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -194,17 +194,26 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     // touch 는 하위 디렉터리에서도 위로 올라가 tmp/plan-status 를 찾는다
     utimesSync(path.join(dir, 'activity.json'), new Date(t0 - 60000), new Date(t0 - 60000));
     const before = JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity;
-    const touched = spawnSync(process.execPath, [cli, 'touch'], { cwd: path.join(wt, 'src'), encoding: 'utf8' });
+    const touched = spawnSync(process.execPath, [cli, 'touch'], { cwd: path.join(wt, 'src'), encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
     assert.equal(touched.status, 0, touched.stderr);
     const afterTouch = JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity;
     assert.notEqual(afterTouch, before);
-    spawnSync(process.execPath, [cli, 'touch'], { cwd: wt, encoding: 'utf8' });
+    spawnSync(process.execPath, [cli, 'touch'], { cwd: wt, encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity, afterTouch, '30초 안의 touch 는 다시 쓰지 않는다');
     // hook 입력(stdin JSON)의 cwd 를 먼저 쓴다
     utimesSync(path.join(dir, 'activity.json'), new Date(t0 - 60000), new Date(t0 - 60000));
-    const viaHook = spawnSync(process.execPath, [cli, 'touch'], { cwd: temporary, input: JSON.stringify({ hook_event_name: 'PostToolUse', cwd: path.join(wt) }), encoding: 'utf8' });
+    const viaHook = spawnSync(process.execPath, [cli, 'touch'], { cwd: temporary, input: JSON.stringify({ hook_event_name: 'PostToolUse', cwd: path.join(wt) }), encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
     assert.equal(viaHook.status, 0, viaHook.stderr);
     assert.notEqual(JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity, afterTouch, 'hook 입력의 cwd 로 찾은 worktree 에 기록한다');
+    // hook 의 touch 는 중앙 저장소 밖을 가리키는 tmp/plan-status 링크를 따라가지 않는다
+    const evilRepo = path.join(temporary, 'evil');
+    const victim = path.join(temporary, 'victim');
+    mkdirSync(path.join(evilRepo, 'tmp'), { recursive: true });
+    mkdirSync(victim);
+    symlinkSync(victim, path.join(evilRepo, 'tmp', 'plan-status'));
+    const evil = spawnSync(process.execPath, [cli, 'touch'], { cwd: evilRepo, input: JSON.stringify({ cwd: evilRepo }), encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+    assert.equal(evil.status, 0, evil.stderr);
+    assert.deepEqual(readdirSync(victim), [], '중앙 저장소 밖에는 쓰지 않는다');
     // CLI: activity 명령
     const activityRun = spawnSync(process.execPath, [cli, 'activity', 'hook'], { cwd: wt, encoding: 'utf8' });
     assert.equal(activityRun.status, 0, activityRun.stderr);
@@ -243,6 +252,12 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(run('step', 'done', 's1').stderr, /허용되지 않습니다/);
   assert.equal(run('bogus').status, 1);
   assert.match(okRun('--help'), /plan-status/);
+  // 제어 문자는 출력 전에 공백으로 바꾼다
+  okRun('step', 'start', 's1');
+  okRun('step', 'block', 's1', '--type', 'external', '--reason', 'x\x1b]0;PWNED\x07\x1b[2Jy');
+  const escaped = okRun('show');
+  assert.equal(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(escaped), false, 'show 출력에 제어 문자가 없다');
+  assert.match(escaped, /external: x \]0;PWNED {2}\[2Jy/);
   const nowhere = path.join(temporary, 'no-link');
   mkdirSync(nowhere);
   const noLink = spawnSync(process.execPath, [cli, 'init', '--file', file], { cwd: nowhere, encoding: 'utf8' });
@@ -299,6 +314,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.doesNotMatch(filtered, /wt-b/);
   assert.equal(tui.handleKey(state, 'q', rows).quit, true);
   assert.deepEqual(tui.parseKeys('\x1b[A\x1b[Bj q'), ['up', 'down', 'j', 'space', 'q']);
+  assert.equal(tui.fit('a\x1b[2Jb', 6), 'a [2Jb');
   // 색상 코드는 color 옵션일 때만 들어간다
   assert.match(tui.render(tasks, tui.initState(), { width: 80, height: 24, color: true }).join('\n'), /\x1b\[31m/);
   // CLI --once: 파이프로 한 화면 출력

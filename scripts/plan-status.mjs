@@ -50,16 +50,13 @@ export function renderShow(info, title = '') {
   for (const agent of info.agents) {
     lines.push('└ ' + agent.agent + '  ' + agent.done + '/' + agent.total);
     for (const s of info.steps.filter((x) => x.agent === agent.agent)) {
-      const extra = [];
-      if (s.elapsed_minutes !== null) extra.push(s.elapsed_minutes + '분');
-      if (s.attempts) extra.push('시도 ' + s.attempts);
-      for (const f of s.flags) extra.push(FLAG_LABEL[f]);
+      const extra = ps.stepExtras(s);
       lines.push('   ' + SYMBOL[s.state] + ' ' + s.id + ' ' + s.title + (extra.length ? '  [' + extra.join(', ') + ']' : ''));
       if (s.blocker) lines.push('       ' + s.blocker.type + ': ' + s.blocker.reason);
     }
   }
   if (info.superseded.length) lines.push('폐기된 Step: ' + info.superseded.join(', '));
-  return lines.join('\n');
+  return lines.map(ps.clean).join('\n');
 }
 
 // --dir 이 없으면 현재 worktree 의 tmp/plan-status(link 로 만든 링크)를 쓴다. 없으면 만들지 않고 멈춘다(메인 체크아웃 등에 실수로 쓰지 않게).
@@ -118,7 +115,8 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
           else if (path.dirname(cur) === cur) break;
         }
         // 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 쓰지 않는다(정체 기준은 분 단위라 충분하고, 느린 디스크에서 호출마다 쓰기 비용을 줄인다).
-        if (dir && fs.existsSync(dir)) {
+        // hook 은 모든 저장소에서 실행되므로, --dir 없이 찾은 위치는 중앙 저장소 아래일 때만 쓴다.
+        if (dir && fs.existsSync(dir) && (options.dir || ps.isInsideStore(dir))) {
           let recent = false;
           try { recent = Date.now() - fs.statSync(path.join(dir, 'activity.json')).mtimeMs < 30000; } catch { /* 아직 없음 */ }
           if (!recent) ps.touch(dir);
@@ -135,7 +133,7 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         const tasks = ps.listTasks();
         if (options.json) { io.out(JSON.stringify(tasks, null, 2)); return 0; }
         if (!tasks.length) { io.out('등록된 Plan 이 없습니다'); return 0; }
-        for (const t of tasks) io.out(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : ''));
+        for (const t of tasks) io.out(ps.clean(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : '')));
         return 0;
       }
       default: throw new ps.PlanStatusError('알 수 없는 명령: ' + command + ' (plan-status --help)');

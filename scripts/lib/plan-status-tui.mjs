@@ -15,7 +15,7 @@ function charWidth(code) {
 export function cellWidth(text) { let w = 0; for (const ch of text) w += charWidth(ch.codePointAt(0)); return w; }
 export function fit(text, width) {
   let out = ''; let w = 0;
-  for (const ch of text) { const cw = charWidth(ch.codePointAt(0)); if (w + cw > width) break; out += ch; w += cw; }
+  for (const ch of ps.clean(text)) { const cw = charWidth(ch.codePointAt(0)); if (w + cw > width) break; out += ch; w += cw; }
   return out + ' '.repeat(Math.max(0, width - w));
 }
 
@@ -80,7 +80,7 @@ export function parseKeys(chunk) {
 // ---- 렌더링 ----
 const bar = (done, total, size = 10) => { const filled = total ? Math.round((done / total) * size) : 0; return '█'.repeat(filled) + '░'.repeat(size - filled); };
 function stepColor(step) {
-  if (step.flags.some((f) => ['needs-decision', 'failed', 'blocked'].includes(f))) return 'red';
+  if (step.flags.some((f) => ps.CRITICAL_FLAGS.includes(f))) return 'red';
   if (step.flags.length) return 'yellow';
   return { DONE: 'green', IN_PROGRESS: 'cyan', PENDING: 'dim' }[step.state] || '';
 }
@@ -90,14 +90,11 @@ function rowText(row, state) {
     const t = row.task;
     const marker = state.open.has(row.id) || state.onlyAttention ? '▾' : '▸';
     const alerts = t.attention.length ? '  ! ' + [...new Set(t.attention.map((a) => ps.FLAG_LABEL[a.flag]))].join(', ') : '';
-    return { text: pad + marker + ' ' + t.key + '  r' + t.revision + '  ' + bar(t.progress.done, t.progress.total) + ' ' + t.progress.done + '/' + t.progress.total + '  [' + t.lifecycle + ']' + (t.pending_revisions.length ? '  승인 대기 r' + t.pending_revisions.join(',r') : '') + alerts, color: t.attention.some((a) => ['needs-decision', 'failed', 'blocked'].includes(a.flag)) ? 'red' : t.attention.length ? 'yellow' : t.lifecycle === '종료' ? 'green' : 'bold' };
+    return { text: pad + marker + ' ' + t.key + '  r' + t.revision + '  ' + bar(t.progress.done, t.progress.total) + ' ' + t.progress.done + '/' + t.progress.total + '  [' + t.lifecycle + ']' + (t.pending_revisions.length ? '  승인 대기 r' + t.pending_revisions.join(',r') : '') + alerts, color: t.attention.some((a) => ps.CRITICAL_FLAGS.includes(a.flag)) ? 'red' : t.attention.length ? 'yellow' : t.lifecycle === '종료' ? 'green' : 'bold' };
   }
   if (row.kind === 'agent') return { text: pad + (state.open.has(row.id) || state.onlyAttention ? '▾' : '▸') + ' ' + row.agent.agent + '  ' + row.agent.done + '/' + row.agent.total, color: '' };
   const s = row.step;
-  const extra = [];
-  if (s.elapsed_minutes !== null) extra.push(s.elapsed_minutes + '분');
-  if (s.attempts) extra.push('시도 ' + s.attempts);
-  for (const f of s.flags) extra.push(ps.FLAG_LABEL[f]);
+  const extra = ps.stepExtras(s);
   return { text: pad + ps.STATE_SYMBOL[s.state] + ' ' + s.id + ' ' + s.title + (extra.length ? '  [' + extra.join(', ') + ']' : ''), color: stepColor(s) };
 }
 function detailLines(row) {

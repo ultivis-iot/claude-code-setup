@@ -5,11 +5,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-export const STATES = ['PENDING', 'IN_PROGRESS', 'DONE', 'BLOCKED', 'FAILED'];
 export const BLOCK_TYPES = ['decision', 'dependency', 'external', 'error'];
 export const DEFAULT_THRESHOLDS = { stallMinutes: 10, longMinutes: 30 };
 export const STATE_SYMBOL = { PENDING: '·', IN_PROGRESS: '▶', DONE: '✔', BLOCKED: '■', FAILED: '✖' };
 export const FLAG_LABEL = { 'needs-decision': '판단 필요', stalled: '정체', failed: '실패', blocked: '막힘', long: '장시간' };
+// 사람 조치가 필요한 플래그(빨간색). 나머지 플래그(정체·장시간)는 주의(노란색).
+export const CRITICAL_FLAGS = ['needs-decision', 'failed', 'blocked'];
+// Step 한 줄 뒤에 붙는 표시: 경과 분, 시도 횟수, 플래그 라벨
+export function stepExtras(step) {
+  const extra = [];
+  if (step.elapsed_minutes !== null) extra.push(step.elapsed_minutes + '분');
+  if (step.attempts) extra.push('시도 ' + step.attempts);
+  for (const flag of step.flags) extra.push(FLAG_LABEL[flag]);
+  return extra;
+}
+// 터미널 출력용: Plan·메모·사유에 들어온 C0/C1 제어 문자(터미널 제어 시퀀스)를 공백으로 바꾼다.
+export function clean(text) { return String(text).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '); }
+// hook 의 touch 가 쓸 수 있는 위치인지: 실제 경로가 중앙 저장소 아래여야 한다(저장소에 커밋된 다른 곳을 가리키는 링크를 따라가지 않음).
+export function isInsideStore(dir, store = storeRoot()) {
+  try { const root = fs.realpathSync(store); const real = fs.realpathSync(dir); return real.startsWith(root + path.sep); } catch { return false; }
+}
 const ALLOWED = {
   PENDING: ['IN_PROGRESS', 'BLOCKED'],
   IN_PROGRESS: ['DONE', 'BLOCKED', 'FAILED'],
