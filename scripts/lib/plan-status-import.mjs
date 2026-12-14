@@ -141,7 +141,8 @@ function derive(dir, meta, { now, store, pullRequest }) {
   // 각 시각을 뒤 단계 시각 이하로 잘라 Step 순서와 시간 순서가 어긋나지 않게 한다.
   const earliest = (...dates) => dates.filter((d) => d && Number.isFinite(d.getTime())).sort((a, b) => a - b)[0] || null;
   const cwd = alive ? worktree : typeof meta.repo_path === 'string' && fs.existsSync(meta.repo_path) ? meta.repo_path : null;
-  const lookup = branch && cwd ? cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) : { pr: null, known: !branch };
+  // 조회할 곳(worktree·메인 체크아웃)이 모두 사라졌으면 gh 는 부르지 않고 마지막으로 확인한 결과만 쓴다
+  const lookup = branch ? cachedPullRequest(dir, { cwd, branch, now, store, pullRequest: cwd ? pullRequest : () => undefined }) : { pr: null, known: true };
   const pr = lookup.pr;
   const prAt = pr ? new Date(pr.createdAt) : null;
   // 병합 시각은 유효하고 PR 생성 이후일 때만 쓴다(리뷰 종료와 마지막 활동이 같은 값을 쓴다)

@@ -1245,5 +1245,31 @@ if (process.platform !== 'win32') {
   assert.match(ps.listTasks(store, { pullRequest: () => null, now: new Date(Date.now() + 10000) }).find((x) => x.key === 'r6-repo/r6-wt').phase, /Plan 작성 중/, '수정 시각만 바뀐 파일은 변경이 아니다');
 }
 
+// 메인 체크아웃까지 사라져도 마지막으로 확인한 PR 결과를 쓴다
+{
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const imp = await import('./lib/plan-status-import.mjs');
+  const store = path.join(temporary, 'r7-store');
+  const repo = path.join(temporary, 'r7-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const wt = path.join(temporary, 'r7-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', '16-gone', wt);
+  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n사라짐\n\n## 범위\n\n1. 하나\n');
+  const now = new Date();
+  const mergedPr = () => ({ number: 16, state: 'MERGED', createdAt: new Date(now.getTime() - 3600000).toISOString(), mergedAt: new Date(now.getTime() - 60000).toISOString() });
+  imp.importWorktree(wt, { store, pullRequest: mergedPr, now });
+  git(repo, 'worktree', 'remove', '--force', wt);
+  spawnSync('mv', [repo, repo + '-moved']);
+  let called = 0;
+  const later = new Date(now.getTime() + 10 * 60000);
+  const task = ps.listTasks(store, { now: later, pullRequest: () => { called++; return null; } }).find((x) => x.key === 'r7-repo/r7-wt');
+  assert.equal(called, 0, '조회할 곳이 없으면 gh 를 부르지 않는다');
+  assert.equal(task.lifecycle, '종료'); assert.equal(task.pr_known, true); assert.match(task.phase, /병합됨/);
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');
