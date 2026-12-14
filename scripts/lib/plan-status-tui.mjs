@@ -1,10 +1,14 @@
-// plan-status TUI: 모든 Task 를 Task → Sub-agent → Step 트리로 보여준다. 외부 의존성 없음.
-import fs from 'node:fs';
-import path from 'node:path';
+// plan-status TUI: 모든 Task 를 Story → Task → Step 표로 보여준다. 외부 의존성 없음.
+// 목록 화면: 행마다 단계 진행 막대(칸 하나 = Step 하나), 현재 단계, 담당, 경과, 주의 열. 하단에 선택한 Task 의 단계 흐름.
+// 상세 화면: Step 행에서 Enter. 내용(detail), 완료 기준(verify), 막힌 사유, 기록(상태 변경·메모).
 import * as ps from './plan-status.mjs';
 
-const ANSI = { reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m', red: '\x1b[31m', yellow: '\x1b[33m', green: '\x1b[32m', cyan: '\x1b[36m', rev: '\x1b[7m' };
-const DETAIL_LINES = 7;
+const ANSI = { reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m', red: '\x1b[31m', yellow: '\x1b[33m', green: '\x1b[32m', cyan: '\x1b[36m', blue: '\x1b[34m', rev: '\x1b[7m' };
+const PANEL_LINES = 6;
+const NO_STORY = '(Story 없음)';
+const ACTIVE = ['IN_PROGRESS', 'BLOCKED', 'FAILED'];
+const STATE_LABEL = { DONE: '완료', IN_PROGRESS: '진행 중', BLOCKED: '막힘', FAILED: '실패', PENDING: '대기' };
+const SEGMENT = { DONE: ['█', 'green'], IN_PROGRESS: ['▶', 'yellow'], BLOCKED: ['■', 'red'], FAILED: ['■', 'red'], PENDING: ['·', 'dim'] };
 
 // ---- 문자 폭(한글 등 전각 문자는 2칸) ----
 function charWidth(code) {
@@ -13,54 +17,96 @@ function charWidth(code) {
   return 1;
 }
 export function cellWidth(text) { let w = 0; for (const ch of text) w += charWidth(ch.codePointAt(0)); return w; }
-export function fit(text, width) {
+function cut(text, width) {
   let out = ''; let w = 0;
   for (const ch of ps.clean(text)) { const cw = charWidth(ch.codePointAt(0)); if (w + cw > width) break; out += ch; w += cw; }
-  return out + ' '.repeat(Math.max(0, width - w));
+  return { out, w };
+}
+export function fit(text, width) { const { out, w } = cut(text, width); return out + ' '.repeat(Math.max(0, width - w)); }
+// 줄 하나를 [글자, 색] 조각들로 만든다. 폭을 넘는 부분은 자르고 남는 칸은 공백으로 채운다.
+function line(parts, width, { color, selected = false } = {}) {
+  let out = ''; let used = 0;
+  for (const [text, name] of parts) {
+    if (used >= width) break;
+    const { out: piece, w } = cut(text, width - used);
+    used += w;
+    out += color && (selected || name) ? (selected ? ANSI.rev : '') + (ANSI[name] || '') + piece + ANSI.reset : piece;
+  }
+  const pad = ' '.repeat(Math.max(0, width - used));
+  return out + (color && selected ? ANSI.rev + pad + ANSI.reset : pad);
+}
+function wrap(text, width) {
+  const out = [];
+  for (const raw of String(text).split('\n')) {
+    let rest = raw;
+    if (!rest) { out.push(''); continue; }
+    while (rest) { const { out: piece } = cut(rest, width); out.push(piece); rest = rest.slice(piece.length); if (!piece) break; }
+  }
+  return out;
+}
+function clock(iso, now) {
+  const d = new Date(iso); const p = (n) => String(n).padStart(2, '0');
+  const same = d.toDateString() === now.toDateString();
+  return (same ? '' : p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ') + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
-// ---- 상태·행 구성 ----
-export function initState() { return { open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false }; }
-function syncState(state, tasks) {
-  for (const task of tasks) {
-    if (state.seen.has(task.key)) continue;
-    state.seen.add(task.key);
-    if (task.lifecycle !== '종료') { state.open.add('t:' + task.key); for (const a of task.agents) state.open.add('a:' + task.key + ':' + a.agent); }
+// ---- Story 묶음과 행 구성 ----
+export function groupStories(tasks) {
+  const map = new Map();
+  for (const t of tasks) { const name = t.story || NO_STORY; if (!map.has(name)) map.set(name, []); map.get(name).push(t); }
+  return [...map.entries()].sort(([a], [b]) => (a === NO_STORY) - (b === NO_STORY) || a.localeCompare(b)).map(([name, list]) => ({
+    name, tasks: list, steps: list.flatMap((t) => t.steps), attention: list.flatMap((t) => t.attention),
+    done: list.every((t) => t.lifecycle === '종료'),
+  }));
+}
+export function initState() { return { open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, scroll: 0 }; }
+function syncState(state, stories) {
+  for (const story of stories) {
+    const sid = 'g:' + story.name;
+    if (!state.seen.has(sid)) { state.seen.add(sid); if (!story.done) state.open.add(sid); }
+    for (const t of story.tasks) if (!state.seen.has(t.key)) { state.seen.add(t.key); if (t.lifecycle !== '종료') state.open.add('t:' + t.key); }
   }
 }
 export function buildRows(tasks, state) {
-  syncState(state, tasks);
+  const stories = groupStories(tasks);
+  syncState(state, stories);
   const rows = [];
-  const shown = state.onlyAttention ? tasks.filter((t) => t.attention.length) : tasks;
-  for (const task of shown) {
-    const tid = 't:' + task.key;
-    const taskIndex = rows.length;
-    rows.push({ id: tid, kind: 'task', depth: 0, parent: -1, task, expandable: true });
-    if (!state.open.has(tid) && !state.onlyAttention) continue;
-    for (const agent of task.agents) {
-      const aid = 'a:' + task.key + ':' + agent.agent;
-      const steps = task.steps.filter((s) => s.agent === agent.agent && (!state.onlyAttention || s.flags.length));
-      if (!steps.length) continue;
-      const agentIndex = rows.length;
-      rows.push({ id: aid, kind: 'agent', depth: 1, parent: taskIndex, task, agent, expandable: true });
-      if (!state.open.has(aid) && !state.onlyAttention) continue;
-      for (const step of steps) rows.push({ id: 's:' + task.key + ':' + step.id, kind: 'step', depth: 2, parent: agentIndex, task, agent, step, expandable: false });
+  const all = state.onlyAttention;
+  for (const story of stories) {
+    if (all && !story.attention.length) continue;
+    const sid = 'g:' + story.name; const storyIndex = rows.length;
+    rows.push({ id: sid, kind: 'story', depth: 0, parent: -1, story, expandable: true });
+    if (!all && !state.open.has(sid)) continue;
+    for (const task of story.tasks) {
+      if (all && !task.attention.length) continue;
+      const tid = 't:' + task.key; const taskIndex = rows.length;
+      rows.push({ id: tid, kind: 'task', depth: 1, parent: storyIndex, story, task, expandable: true });
+      if (!all && !state.open.has(tid)) continue;
+      for (const step of task.steps) if (!all || step.flags.length) rows.push({ id: 's:' + task.key + ':' + step.id, kind: 'step', depth: 2, parent: taskIndex, story, task, step, expandable: false });
     }
   }
   return rows;
 }
 export function handleKey(state, key, rows) {
+  if (key === 'q' || key === '\x03') return { quit: true };
+  if (state.view) {
+    if (key === 'up' || key === 'k') state.scroll = Math.max(0, state.scroll - 1);
+    else if (key === 'down' || key === 'j') state.scroll += 1;
+    else if (key === 'g') state.scroll = 0;
+    else if (key === 'esc' || key === 'left' || key === 'enter') state.view = null;
+    return { quit: false };
+  }
   const last = rows.length - 1;
   const row = rows[state.cursor];
   const toggle = (open) => { if (row?.expandable) { if (open === undefined ? !state.open.has(row.id) : open) state.open.add(row.id); else state.open.delete(row.id); } };
+  const openView = () => { state.view = { key: row.task.key, step: row.step.id }; state.scroll = 0; };
   switch (key) {
-    case 'q': case '\x03': return { quit: true };
     case 'up': case 'k': state.cursor = Math.max(0, state.cursor - 1); break;
     case 'down': case 'j': state.cursor = Math.min(Math.max(0, last), state.cursor + 1); break;
     case 'g': state.cursor = 0; break;
     case 'G': state.cursor = Math.max(0, last); break;
-    case 'right': toggle(true); break;
-    case 'enter': case 'space': toggle(); break;
+    case 'right': if (row?.kind === 'step') openView(); else toggle(true); break;
+    case 'enter': case 'space': if (row?.kind === 'step') openView(); else toggle(); break;
     case 'left': if (row?.expandable && state.open.has(row.id)) toggle(false); else if (row && row.parent >= 0) state.cursor = row.parent; break;
     case 'a': state.onlyAttention = !state.onlyAttention; state.cursor = 0; state.top = 0; break;
     default: break;
@@ -68,7 +114,7 @@ export function handleKey(state, key, rows) {
   return { quit: false };
 }
 export function parseKeys(chunk) {
-  const map = { '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left', '\r': 'enter', '\n': 'enter', ' ': 'space', '\x1bOA': 'up', '\x1bOB': 'down', '\x1bOC': 'right', '\x1bOD': 'left' };
+  const map = { '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left', '\r': 'enter', '\n': 'enter', ' ': 'space', '\x1bOA': 'up', '\x1bOB': 'down', '\x1bOC': 'right', '\x1bOD': 'left', '\x1b': 'esc' };
   const keys = [];
   for (let i = 0; i < chunk.length;) {
     const seq = [chunk.slice(i, i + 3), chunk[i]].find((s) => map[s]);
@@ -77,77 +123,180 @@ export function parseKeys(chunk) {
   return keys;
 }
 
-// ---- 렌더링 ----
-const bar = (done, total, size = 10) => { const filled = total ? Math.round((done / total) * size) : 0; return '█'.repeat(filled) + '░'.repeat(size - filled); };
+// ---- 열 내용 ----
+// 칸 하나가 Step 하나(Plan 순서). 폭을 넘으면 앞쪽 완료 구간을 █×N 으로 줄인다.
+export function segments(steps, width) {
+  let parts = steps.map((s) => SEGMENT[s.state] || SEGMENT.PENDING);
+  if (parts.length <= width) return parts;
+  const lead = steps.findIndex((s) => s.state !== 'DONE');
+  const doneLead = lead === -1 ? steps.length : lead;
+  let head = [];
+  if (doneLead > 1) { head = [['█×' + doneLead, 'green']]; parts = parts.slice(doneLead); }
+  const room = width - head.reduce((n, [t]) => n + t.length, 0);
+  if (parts.length > room) parts = [...parts.slice(0, Math.max(0, room - 1)), ['…', 'dim']];
+  return [...head, ...parts];
+}
+const taskName = (t) => { const issue = /\/(\d+)\/?$/.exec(t.task?.issue_url || ''); return t.key.split('/').slice(1).join('/') + (issue ? '  #' + issue[1] : ''); };
+function current(steps, label = (s) => s.id + ' ' + s.title) {
+  const active = steps.filter((s) => ACTIVE.includes(s.state));
+  if (active.length) return label(active[0]) + (active.length > 1 ? ' 외 ' + (active.length - 1) : '');
+  if (steps.every((s) => s.state === 'DONE')) return '완료';
+  const done = new Set(steps.filter((s) => s.state === 'DONE').map((s) => s.id));
+  const next = steps.find((s) => s.state === 'PENDING' && (s.depends_on || []).every((d) => done.has(d)));
+  return done.size ? (next ? '다음: ' + label(next) : '') : '(시작 전)';
+}
+function stepNote(s) {
+  if (s.blocker) return (s.blocker.type === 'decision' ? '판단: ' : ps.FLAG_LABEL[s.flags[0]] + ': ') + s.blocker.reason;
+  const out = s.flags.map((f) => (f === 'long' ? '장시간 (예상 ' + (s.est_minutes || '기준') + (s.est_minutes ? '분)' : ')') : ps.FLAG_LABEL[f]));
+  return out.join(', ');
+}
+const rowColor = (attention, finished) => (attention.some((a) => ps.CRITICAL_FLAGS.includes(a.flag)) ? 'red' : attention.length ? 'yellow' : finished ? 'green' : 'bold');
 function stepColor(step) {
   if (step.flags.some((f) => ps.CRITICAL_FLAGS.includes(f))) return 'red';
   if (step.flags.length) return 'yellow';
   return { DONE: 'green', IN_PROGRESS: 'cyan', PENDING: 'dim' }[step.state] || '';
 }
-function rowText(row, state) {
-  const pad = '  '.repeat(row.depth);
+function columns(width) {
+  const name = Math.max(22, Math.min(40, Math.floor(width * 0.3)));
+  const bar = 16; const count = 7; const cur = Math.max(14, Math.min(34, Math.floor(width * 0.22))); const agent = 10; const took = 7;
+  return { name, bar, count, cur, agent, took, rest: Math.max(0, width - name - bar - count - cur - agent - took - 1) };
+}
+const pad = (parts, w) => { const used = parts.reduce((n, [t]) => n + cellWidth(t), 0); return [...parts, [' '.repeat(Math.max(0, w - used)), '']]; };
+const col = (text, w, color = '') => [[fit(text, Math.max(0, w - 1)) + (w ? ' ' : ''), color]];
+function rowParts(row, state, c) {
+  const marker = state.onlyAttention || state.open.has(row.id) ? '▾ ' : '▸ ';
+  if (row.kind === 'story') {
+    const s = row.story; const done = s.steps.filter((x) => x.state === 'DONE').length;
+    return [[' ', ''], ...col(marker + s.name, c.name - 1, rowColor(s.attention, s.done)), ...pad(segments(s.steps, c.bar - 1), c.bar), ...col(done + '/' + s.steps.length, c.count),
+      ...col(current(s.steps.length ? s.tasks.flatMap((t) => t.steps.map((x) => ({ ...x, task: t }))) : [], (x) => taskName(x.task).split('  ')[0] + ' › ' + x.id), c.cur), ...col('', c.agent + c.took), ...col(s.attention.length ? '! ' + s.attention.length : '', c.rest, 'red')];
+  }
   if (row.kind === 'task') {
     const t = row.task;
-    const marker = state.open.has(row.id) || state.onlyAttention ? '▾' : '▸';
-    const alerts = t.attention.length ? '  ! ' + [...new Set(t.attention.map((a) => ps.FLAG_LABEL[a.flag]))].join(', ') : '';
-    return { text: pad + marker + ' ' + t.key + '  r' + t.revision + '  ' + bar(t.progress.done, t.progress.total) + ' ' + t.progress.done + '/' + t.progress.total + '  [' + t.lifecycle + ']' + (t.pending_revisions.length ? '  승인 대기 r' + t.pending_revisions.join(',r') : '') + alerts, color: t.attention.some((a) => ps.CRITICAL_FLAGS.includes(a.flag)) ? 'red' : t.attention.length ? 'yellow' : t.lifecycle === '종료' ? 'green' : 'bold' };
+    const extra = [t.pending_revisions.length ? '승인 대기 r' + t.pending_revisions.join(',r') : '', t.attention.length ? '! ' + t.attention.length : ''].filter(Boolean).join('  ');
+    return [[' ', ''], ...col('  ' + marker + taskName(t), c.name - 1, rowColor(t.attention, t.lifecycle === '종료')), ...pad(segments(t.steps, c.bar - 1), c.bar), ...col(t.progress.done + '/' + t.progress.total, c.count),
+      ...col(t.lifecycle === '중단' ? '(worktree 삭제됨)' : current(t.steps), c.cur), ...col('', c.agent + c.took), ...col(extra, c.rest, 'red')];
   }
-  if (row.kind === 'agent') return { text: pad + (state.open.has(row.id) || state.onlyAttention ? '▾' : '▸') + ' ' + row.agent.agent + '  ' + row.agent.done + '/' + row.agent.total, color: '' };
   const s = row.step;
-  const extra = ps.stepExtras(s);
-  return { text: pad + ps.STATE_SYMBOL[s.state] + ' ' + s.id + ' ' + s.title + (extra.length ? '  [' + extra.join(', ') + ']' : ''), color: stepColor(s) };
+  const waiting = s.state === 'PENDING' && s.depends_on.length ? '선행: ' + s.depends_on.join(', ') : '';
+  return [[' ', ''], ...col('      ' + ps.STATE_SYMBOL[s.state] + ' ' + s.id + '  ' + s.title, c.name - 1, stepColor(s)), ...col(STATE_LABEL[s.state], c.bar + c.count, stepColor(s)), ...col('', c.cur),
+    ...col(s.agent, c.agent), ...col(s.took_minutes === null ? '-' : s.took_minutes + '분', c.took), ...col(stepNote(s) || waiting, c.rest, s.flags.length ? stepColor(s) : '')];
 }
-function detailLines(row) {
-  if (!row) return ['(표시할 항목이 없습니다)'];
+
+// ---- 하단: 단계 흐름 ----
+// depends_on 기준 깊이(가장 긴 선행 경로)로 층을 나눠 "a → b → [c · d]" 로 그린다.
+export function flowLayers(steps) {
+  const byId = new Map(steps.map((s) => [s.id, s])); const depth = new Map();
+  const level = (id) => { if (depth.has(id)) return depth.get(id); depth.set(id, 0); const d = Math.max(-1, ...(byId.get(id)?.depends_on || []).filter((x) => byId.has(x)).map(level)) + 1; depth.set(id, d); return d; };
+  const layers = [];
+  for (const s of steps) (layers[level(s.id)] ||= []).push(s);
+  return layers.filter(Boolean);
+}
+function flowParts(steps, width) {
+  let layers = flowLayers(steps);
+  const piece = (s) => [[SEGMENT[s.state][0] + ' ', SEGMENT[s.state][1]], [s.id, stepColor(s)]];
+  const render = (ls, head) => {
+    const out = head ? [[head, 'green'], [' → ', 'dim']] : [];
+    ls.forEach((layer, i) => {
+      if (i) out.push([' → ', 'dim']);
+      if (layer.length > 1) out.push(['[', 'dim']);
+      layer.forEach((s, j) => { if (j) out.push([' · ', 'dim']); out.push(...piece(s)); });
+      if (layer.length > 1) out.push([']', 'dim']);
+    });
+    return out;
+  };
+  let parts = render(layers);
+  const size = (ps2) => ps2.reduce((n, [t]) => n + cellWidth(t), 0);
+  if (size(parts) > width) {
+    let k = 0; while (k < layers.length - 1 && layers[k].every((s) => s.state === 'DONE')) k++;
+    if (k > 1) { const n = layers.slice(0, k).flat().length; parts = render(layers.slice(k), '█ ' + n + '단계 완료'); }
+  }
+  return parts;
+}
+function panel(row, width, now) {
+  if (!row) return [[['(표시할 항목이 없습니다)', '']]];
+  if (row.kind === 'story') {
+    const s = row.story;
+    return [[[s.name, 'bold'], ['  Task ' + s.tasks.length + '개', 'dim']], ...s.tasks.map((t) => [['  ' + fit(taskName(t), 28) + ' ', ''], ...pad(segments(t.steps, 15), 16), [fit(t.progress.done + '/' + t.progress.total, 7) + current(t.steps), '']])];
+  }
   const t = row.task;
-  if (row.kind === 'task') {
-    let meta = {};
-    try { meta = JSON.parse(fs.readFileSync(path.join(t.dir, 'meta.json'), 'utf8')); } catch { /* 없음 */ }
-    return ['의도: ' + t.intent, 'Issue: ' + (t.task?.issue_url || '-'), 'worktree: ' + (meta.worktree_path || '-') + (t.alive ? '' : ' (삭제됨)'), '개정 ' + t.revisions + '회, 마지막 활동: ' + (t.last_activity || '-')];
-  }
-  if (row.kind === 'agent') return ['Sub-agent: ' + row.agent.agent, '진행: ' + row.agent.done + '/' + row.agent.total];
-  const s = row.step;
-  const lines = [s.id + '  ' + s.title, '상태: ' + s.state + (s.elapsed_minutes !== null ? '  경과 ' + s.elapsed_minutes + '분' : '') + (s.est_minutes ? '  예상 ' + s.est_minutes + '분' : '') + (s.attempts ? '  시도 ' + s.attempts : '')];
-  if (s.depends_on.length) lines.push('선행: ' + s.depends_on.join(', '));
-  if (s.blocker) lines.push('막힘(' + s.blocker.type + '): ' + s.blocker.reason);
-  if (s.note) lines.push('메모: ' + s.note);
-  const events = ps.readStatuses(t.dir).flatMap((st) => st.events || []).filter((e) => e.step === s.id).slice(-2);
-  for (const e of events) lines.push(e.at.slice(11, 19) + ' ' + e.from + ' → ' + e.to + (e.reason ? ' (' + e.reason + ')' : ''));
-  return lines;
+  const out = [[[taskName(t), 'bold'], [' 단계 흐름   ', ''], ['의도: ' + t.intent, 'dim']], [['  ', ''], ...flowParts(t.steps, width - 2)]];
+  const shown = row.kind === 'step' ? [row.step, ...t.steps.filter((s) => ACTIVE.includes(s.state) && s.id !== row.step.id)] : t.steps.filter((s) => ACTIVE.includes(s.state));
+  for (const s of shown) out.push([['  ' + SEGMENT[s.state][0] + ' ' + s.id + ' ', stepColor(s)], [s.title, ''], [' · ' + s.agent + (s.took_minutes !== null ? ' · ' + s.took_minutes + '분' : '') + (stepNote(s) ? ' · ' + stepNote(s) : ''), 'dim']]);
+  if (row.kind === 'task' && !shown.length) out.push([['  worktree 작업 마지막 활동: ' + (t.last_activity ? clock(t.last_activity, now) : '-'), 'dim']]);
+  return out;
 }
-export function render(tasks, state, { width = 80, height = 24, color = true } = {}) {
+
+// ---- 상세 화면 ----
+function detailScreen(task, step, width, now) {
+  const evs = ps.readStatuses(task.dir).flatMap((st) => (st.events || []).map((e) => ({ ...e, agent: st.agent_id }))).filter((e) => e.step === step.id).sort((a, b) => (a.at < b.at ? -1 : 1));
+  const label = (e) => {
+    if (e.from === e.to) return '메모: ' + (e.note || '');
+    const head = { IN_PROGRESS: e.from === 'PENDING' ? '시작' : '재개', DONE: '완료', BLOCKED: '막힘(' + e.type + '): ' + e.reason, FAILED: '실패' }[e.to] || e.to;
+    return head + (e.note ? ' — ' + e.note : '');
+  };
+  const deps = step.depends_on.map((d) => d + ' (' + STATE_LABEL[task.steps.find((s) => s.id === d)?.state || 'PENDING'] + ')').join(', ');
+  const L = [];
+  const section = (title) => { L.push([['', '']]); L.push([[' ' + title, 'blue']]); };
+  L.push([[' ' + step.id + '  ' + step.title, 'bold']]);
+  L.push([[' 상태  ', 'dim'], [STATE_LABEL[step.state] + (step.blocker ? '(' + step.blocker.type + ')' : ''), stepColor(step)], ['    담당  ', 'dim'], [step.agent, ''], ['    경과  ', 'dim'], [step.took_minutes === null ? '-' : step.took_minutes + '분' + (step.est_minutes ? ' / 예상 ' + step.est_minutes + '분' : ''), ''],
+    ...(deps ? [['    선행  ', 'dim'], [deps, '']] : []), ...(step.attempts ? [['    시도  ', 'dim'], [step.attempts + '회', '']] : [])]);
+  section('내용');
+  for (const l of wrap(step.detail || '(Plan 에 적힌 내용이 없습니다)', width - 4)) L.push([['   ' + l, step.detail ? '' : 'dim']]);
+  if (step.verify) { section('완료 기준'); for (const l of wrap(step.verify, width - 4)) L.push([['   ' + l, '']]); }
+  if (step.blocker) { section('막힌 사유'); L.push([['   ' + clock(step.blocker.since, now) + '  ', 'dim'], [step.blocker.reason, 'red']]); }
+  section('기록');
+  if (!evs.length) L.push([['   (기록 없음)', 'dim']]);
+  for (const e of evs) L.push([['   ' + clock(e.at, now) + '  ', 'dim'], [label(e), e.to === 'BLOCKED' && e.from !== e.to ? 'red' : ''], ['  ' + e.agent, 'dim']]);
+  return L;
+}
+
+// ---- 렌더링 ----
+export function render(tasks, state, { width = 80, height = 24, color = true, now = new Date() } = {}) {
+  const out = [];
+  const opts = { color };
+  if (state.view) {
+    const task = tasks.find((t) => t.key === state.view.key); const step = task?.steps.find((s) => s.id === state.view.step);
+    if (!task || !step) state.view = null;
+    else {
+      const body = detailScreen(task, step, width, now);
+      const bodyHeight = Math.max(1, height - 4);
+      state.scroll = Math.min(state.scroll, Math.max(0, body.length - bodyHeight));
+      out.push(line([['Plan 현황 › ' + (task.story || NO_STORY) + ' › ' + taskName(task) + ' › ' + step.id, 'bold'], ['    Esc 목록으로', 'dim']], width, opts));
+      out.push(line([['─'.repeat(width), 'dim']], width, opts));
+      for (let i = 0; i < bodyHeight; i++) out.push(line(body[state.scroll + i] || [], width, opts));
+      out.push(line([['─'.repeat(width), 'dim']], width, opts));
+      out.push(line([['↑↓ 스크롤  Esc/← 목록  q 종료' + (body.length > bodyHeight ? '   (' + (state.scroll + 1) + '–' + Math.min(body.length, state.scroll + bodyHeight) + '/' + body.length + '줄)' : ''), 'dim']], width, opts));
+      return out;
+    }
+  }
   const rows = buildRows(tasks, state);
   state.cursor = Math.min(state.cursor, Math.max(0, rows.length - 1));
-  const bodyHeight = Math.max(3, height - 2 - DETAIL_LINES);
+  const bodyHeight = Math.max(3, height - 5 - PANEL_LINES);
   if (state.cursor < state.top) state.top = state.cursor;
   if (state.cursor >= state.top + bodyHeight) state.top = state.cursor - bodyHeight + 1;
-  const paint = (text, name, selected) => {
-    if (!color) return text;
-    const code = selected ? ANSI.rev : '';
-    return code + (name ? ANSI[name] || '' : '') + text + ANSI.reset;
-  };
-  const alertCount = tasks.filter((t) => t.attention.length).length;
-  const out = [paint(fit('Plan 현황  ' + tasks.length + '개 Task · 주의 필요 ' + alertCount + (state.onlyAttention ? '  (주의 항목만)' : ''), width), 'bold', false)];
+  const stories = groupStories(tasks);
+  const alerts = tasks.reduce((n, t) => n + t.attention.length, 0);
+  const c = columns(width);
+  out.push(line([['Plan 현황', 'bold'], ['   Story ' + stories.filter((s) => s.name !== NO_STORY).length + ' · Task ' + tasks.length + ' · 주의 ' + alerts + (state.onlyAttention ? '   (주의 항목만)' : ''), '']], width, opts));
+  out.push(line([[' ' + fit('항목', c.name - 1) + fit('단계 진행', c.bar + c.count) + fit('현재 단계', c.cur) + fit('담당', c.agent) + fit('경과', c.took) + '주의 / 사유', 'dim']], width, opts));
+  out.push(line([['─'.repeat(width), 'dim']], width, opts));
   const body = rows.slice(state.top, state.top + bodyHeight);
-  if (!rows.length) body.push({ kind: 'empty' });
   for (let i = 0; i < bodyHeight; i++) {
     const row = body[i];
-    if (!row) { out.push(' '.repeat(width)); continue; }
-    if (row.kind === 'empty') { out.push(fit(tasks.length ? '주의가 필요한 항목이 없습니다' : '등록된 Plan 이 없습니다 (' + ps.storeRoot() + ')', width)); continue; }
-    const { text, color: name } = rowText(row, state);
-    out.push(paint(fit(text, width), name, state.top + i === state.cursor));
+    if (!row) { out.push(i === 0 && !rows.length ? line([[tasks.length ? ' 주의가 필요한 항목이 없습니다' : ' 등록된 Plan 이 없습니다 (' + ps.storeRoot() + ')', '']], width, opts) : ' '.repeat(width)); continue; }
+    out.push(line(rowParts(row, state, c), width, { color, selected: state.top + i === state.cursor }));
   }
-  out.push(paint('─'.repeat(width), 'dim', false));
-  const detail = detailLines(rows[state.cursor]);
-  for (let i = 0; i < DETAIL_LINES - 1; i++) out.push(fit(detail[i] || '', width));
-  out.push(paint(fit('↑↓ 이동  →/Enter 펼침  ← 접기  a 주의만  r 새로고침  q 종료', width), 'dim', false));
+  out.push(line([['─'.repeat(width), 'dim']], width, opts));
+  const info = panel(rows[state.cursor], width, now);
+  for (let i = 0; i < PANEL_LINES; i++) out.push(line(info[i] ? [[' ', ''], ...info[i]] : [], width, opts));
+  out.push(line([['↑↓ 이동  →/Enter 펼침·상세  ← 접기  a 주의만  r 새로고침  q 종료', 'dim']], width, opts));
   return out;
 }
 
 // ---- 실행 ----
 export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout } = {}) {
   const state = initState();
-  const frame = () => render(ps.listTasks(), state, { width: stdout.columns || 100, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY });
+  const frame = () => render(ps.listTasks(), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY });
   if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame().join('\n') + '\n'); return; }
   const draw = () => stdout.write('\x1b[H' + frame().join('\x1b[K\n') + '\x1b[K');
   const finish = () => { clearInterval(timer); stdin.setRawMode(false); stdin.pause(); stdout.write('\x1b[?25h\x1b[?1049l'); };

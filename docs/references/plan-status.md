@@ -22,15 +22,16 @@
 ```json
 {
   "intent": "사용자가 원하는 것과 기대 결과물",
+  "story": "선택, 같은 값의 Task 를 TUI 에서 한 Story 로 묶음",
   "task": { "title": "선택", "issue_url": "선택, 읽기 전용 참조 키" },
   "steps": [
-    { "id": "s1", "title": "기존 코드 분석", "agent": "backend" },
+    { "id": "s1", "title": "기존 코드 분석", "agent": "backend", "detail": "할 일(여러 줄 가능)" },
     { "id": "s2", "title": "엔드포인트 구현", "agent": "backend", "depends_on": ["s1"], "est_minutes": 40, "verify": "단위 테스트" }
   ]
 }
 ```
 
-`id` 는 영문·숫자·`_-`, `depends_on` 은 같은 Plan 안의 id 만, 순환은 거부한다. `agent` 가 없으면 `main`.
+`id` 는 영문·숫자·`_-`, `depends_on` 은 같은 Plan 안의 id 만, 순환은 거부한다. `agent` 가 없으면 `main`. `detail` 은 Step 에서 할 일, `verify` 는 완료 기준이며 TUI 상세 화면에 나온다.
 
 ## 명령
 
@@ -43,6 +44,7 @@ plan-status step start s1                         # PENDING → IN_PROGRESS (선
 plan-status step done s1 [--note 메모]
 plan-status step fail s1                          # 다시 start 하면 시도 횟수 증가
 plan-status step block s1 --type decision --reason "인증 방식 결정 필요"
+plan-status step note s1 --note "조사 끝, 구현 시작 전"   # 상태는 그대로 두고 진행 메모만 남김
 plan-status revise --file plan.json --reason 사유 [--approve]
 plan-status approve 3 | reject 3
 plan-status touch                                 # 활동 시각 갱신(Hook 용)
@@ -60,7 +62,7 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 
 - `intent` 는 개정할 수 없다. 의도가 바뀌면 새 Plan 이다.
 - 자동 승인: Step id 와 문구가 그대로인 변경(순서·`depends_on`·`est_minutes`·`agent`), 그리고 분할(삭제한 Step 하나를 새 Step 2개 이상이 각각 `replaces: [옛 id]` 로 대신함).
-- 사용자 승인 필요: Step 추가·삭제, 제목·`verify` 변경, 1:1 대체(새 Step 하나가 옛 Step 하나를 대신함, 문구 변경과 같음), 병합(새 Step 하나가 여러 Step 을 대신함). 승인 전에는 `proposed` 로 남고 현재 개정이 바뀌지 않는다. 사용자 확인 뒤 `approve`, 또는 확인을 받고 `--approve` 로 바로 적용한다.
+- 사용자 승인 필요: Step 추가·삭제, 제목·`detail`·`verify` 변경, 1:1 대체(새 Step 하나가 옛 Step 하나를 대신함, 문구 변경과 같음), 병합(새 Step 하나가 여러 Step 을 대신함). 승인 전에는 `proposed` 로 남고 현재 개정이 바뀌지 않는다. 사용자 확인 뒤 `approve`, 또는 확인을 받고 `--approve` 로 바로 적용한다.
 - 현재 Task 범위를 넘는 작업은 Step 으로 추가하지 않고 carryover 로 기록한다.
 - 삭제된 Step 은 `superseded` 로 진행률에서 빠지고, 그 id 는 다시 쓸 수 없다.
 
@@ -93,7 +95,15 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 
 ## TUI
 
-`plan-status tui` 는 모든 Task 를 `Task → Sub-agent → Step` 트리로 보여주고 1초마다 다시 읽는다. ↑↓(j/k) 이동, →/Enter 펼침, ← 접기·부모로, `a` 주의 항목만, `r` 즉시 새로고침, `q` 종료. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
+`plan-status tui` 는 모든 Task 를 `Story → Task → Step` 표로 보여주고 1초마다 다시 읽는다. Story 는 Plan 의 `story` 값으로 묶고, 값이 없는 Task 는 `(Story 없음)` 아래에 둔다.
+
+- 열: 항목, 단계 진행, 현재 단계, 담당, 경과, 주의 / 사유.
+- 단계 진행 막대는 칸 하나가 Step 하나(Plan 순서)다. `█` 완료, `▶` 진행 중, `■` 막힘·실패, `·` 대기. Story 행은 하위 Task 의 칸을 이어 붙인다. 폭을 넘으면 앞쪽 완료 구간을 `█×N` 으로 줄인다.
+- 현재 단계는 진행 중·막힘·실패인 첫 Step 과 나머지 개수(`외 N`)다. 없으면 `다음:` Step, `완료`, `(시작 전)` 중 하나.
+- 하단에는 선택한 Task 의 단계 흐름(`depends_on` 깊이로 나눈 층, 예: `db → api → [pg · e2e · doc]`)과 진행 중인 Step 이 나온다. Story 를 고르면 Task 별 막대가 나온다.
+- Step 행에서 Enter(또는 →)를 누르면 상세 화면이 열린다. 상태·담당·경과·선행·시도 횟수, 내용(`detail`), 완료 기준(`verify`), 막힌 사유, 기록(시작·완료·막힘과 `step note` 메모, 로컬 시각)을 보여준다. ↑↓ 스크롤, Esc·← 목록.
+
+키: ↑↓(j/k) 이동, →/Enter 펼침·상세, ← 접기·부모로, `g`/`G` 처음·끝, `a` 주의 항목만, `r` 즉시 새로고침, `q` 종료. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
 
 ## 제한 사항
 

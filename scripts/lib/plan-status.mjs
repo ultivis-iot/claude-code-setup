@@ -75,6 +75,7 @@ export function validatePlanInput(input) {
   const errors = [];
   if (!input || typeof input !== 'object' || Array.isArray(input)) return ['Plan 은 객체여야 합니다'];
   if (typeof input.intent !== 'string' || !input.intent.trim()) errors.push('intent(의도) 가 비어 있습니다');
+  if (input.story !== undefined && typeof input.story !== 'string') errors.push('story 는 문자열이어야 합니다');
   if (!Array.isArray(input.steps) || input.steps.length === 0) { errors.push('steps 가 비어 있습니다'); return errors; }
   const ids = new Set();
   for (const [index, step] of input.steps.entries()) {
@@ -86,6 +87,7 @@ export function validatePlanInput(input) {
     if (typeof step.title !== 'string' || !step.title.trim()) errors.push(label + '.title 이 비어 있습니다');
     if (step.depends_on !== undefined && !(Array.isArray(step.depends_on) && step.depends_on.every((x) => typeof x === 'string'))) errors.push(label + '.depends_on 은 문자열 배열이어야 합니다');
     if (step.replaces !== undefined && !(Array.isArray(step.replaces) && step.replaces.every((x) => typeof x === 'string'))) errors.push(label + '.replaces 는 문자열 배열이어야 합니다');
+    for (const key of ['detail', 'verify']) if (step[key] !== undefined && typeof step[key] !== 'string') errors.push(label + '.' + key + ' 는 문자열이어야 합니다');
     if (step.est_minutes !== undefined && !(typeof step.est_minutes === 'number' && step.est_minutes > 0)) errors.push(label + '.est_minutes 는 양수여야 합니다');
   }
   for (const step of input.steps) {
@@ -160,7 +162,7 @@ export function supersededIds(dir, current = currentPlan(dir)) {
   return old;
 }
 function normalizeSteps(steps) {
-  return steps.map((s) => ({ id: s.id, title: s.title, ...(s.agent ? { agent: s.agent } : {}), depends_on: s.depends_on || [], ...(s.est_minutes ? { est_minutes: s.est_minutes } : {}), ...(s.verify ? { verify: s.verify } : {}), ...(s.replaces?.length ? { replaces: s.replaces } : {}) }));
+  return steps.map((s) => ({ id: s.id, title: s.title, ...(s.agent ? { agent: s.agent } : {}), depends_on: s.depends_on || [], ...(s.est_minutes ? { est_minutes: s.est_minutes } : {}), ...(s.detail ? { detail: s.detail } : {}), ...(s.verify ? { verify: s.verify } : {}), ...(s.replaces?.length ? { replaces: s.replaces } : {}) }));
 }
 function writeNewRevision(dir, plan) {
   fs.mkdirSync(dir, { recursive: true });
@@ -172,7 +174,7 @@ export function initPlan(dir, input, now = new Date()) {
   const errors = validatePlanInput(input);
   if (errors.length) fail('Plan 검증 실패:\n- ' + errors.join('\n- '));
   if (planFiles(dir).length) fail('이미 Plan 이 있습니다. 변경은 revise 를 사용하세요');
-  const plan = { schema_version: 1, revision: 1, approval: 'approved', created_at: now.toISOString(), intent: input.intent.trim(), task: input.task || {}, steps: normalizeSteps(input.steps) };
+  const plan = { schema_version: 1, revision: 1, approval: 'approved', created_at: now.toISOString(), intent: input.intent.trim(), ...(input.story?.trim() ? { story: input.story.trim() } : {}), task: input.task || {}, steps: normalizeSteps(input.steps) };
   writeNewRevision(dir, plan);
   return plan;
 }
@@ -183,7 +185,7 @@ export function classifyRevision(previous, nextSteps) {
   const removed = [...before.keys()].filter((id) => !after.has(id));
   const added = [...after.keys()].filter((id) => !before.has(id));
   const reasons = [];
-  for (const [id, step] of after) if (before.has(id) && (before.get(id).title !== step.title || (before.get(id).verify || '') !== (step.verify || ''))) reasons.push('문구 변경: ' + id);
+  for (const [id, step] of after) if (before.has(id) && (before.get(id).title !== step.title || (before.get(id).detail || '') !== (step.detail || '') || (before.get(id).verify || '') !== (step.verify || ''))) reasons.push('문구 변경: ' + id);
   // 분할: 삭제한 Step 하나를 새 Step 2개 이상이 각각 replaces 로 대신한다. 1:1 대체는 문구 변경과 같아서, 병합은 삭제와 같아서 승인이 필요하다.
   const replacers = new Map();
   for (const id of added) for (const r of after.get(id).replaces || []) replacers.set(r, [...(replacers.get(r) || []), id]);
@@ -210,7 +212,7 @@ function revisePlanLocked(dir, input, { reason, approved = false, now = new Date
   if (clash) fail('폐기된 Step id 는 다시 쓸 수 없습니다: ' + clash.id);
   const change = classifyRevision(previous, steps);
   const auto = !change.needsApproval;
-  const plan = { schema_version: 1, revision: all[all.length - 1].revision + 1, approval: auto || approved ? 'approved' : 'proposed', created_at: now.toISOString(), intent: previous.intent, task: previous.task, steps, revision_info: { based_on: previous.revision, reason: String(reason).trim(), reasons: change.reasons, approved_by: auto ? 'auto' : approved ? 'user' : null } };
+  const plan = { schema_version: 1, revision: all[all.length - 1].revision + 1, approval: auto || approved ? 'approved' : 'proposed', created_at: now.toISOString(), intent: previous.intent, ...(input.story?.trim() || previous.story ? { story: input.story?.trim() || previous.story } : {}), task: previous.task, steps, revision_info: { based_on: previous.revision, reason: String(reason).trim(), reasons: change.reasons, approved_by: auto ? 'auto' : approved ? 'user' : null } };
   writeNewRevision(dir, plan);
   return { plan, change };
 }
@@ -278,6 +280,27 @@ function transitionLocked(dir, { stepId, to, agent, type, reason, note, now = ne
   atomicWrite(file, status);
   touch(dir, now);
   return entry;
+}
+// 상태를 바꾸지 않고 메모만 남긴다. 이벤트는 from 과 to 가 같은 현재 상태로 기록한다.
+export function noteStep(dir, options) { return withLock(dir, () => noteStepLocked(dir, options)); }
+function noteStepLocked(dir, { stepId, agent, note, now = new Date() }) {
+  const plan = currentPlan(dir);
+  if (!plan) fail('승인된 Plan 이 없습니다');
+  const step = plan.steps.find((s) => s.id === stepId);
+  if (!step) fail('현재 개정(r' + plan.revision + ') 에 없는 Step 입니다: ' + stepId);
+  if (!note || !String(note).trim()) fail('메모(--note) 가 필요합니다');
+  const previous = mergedSteps(dir)[stepId];
+  const owner = agent || previous?.agent || step.agent || 'main';
+  const file = statusFile(dir, owner);
+  const status = readJson(file) || { schema_version: 1, agent_id: owner, steps: {}, events: [] };
+  const at = now.toISOString();
+  const state = previous?.state || 'PENDING';
+  const { agent: _ignored, ...kept } = previous || {};
+  status.steps[stepId] = { ...(previous ? kept : { state, started_at: null, attempts: 0 }), updated_at: at, note: String(note).trim() };
+  status.events.push({ at, step: stepId, from: state, to: state, note: String(note).trim() });
+  atomicWrite(file, status);
+  touch(dir, now);
+  return status.steps[stepId];
 }
 export function touch(dir, now = new Date()) { atomicWrite(path.join(dir, 'activity.json'), { last_activity: now.toISOString() }); }
 
@@ -347,7 +370,8 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     }
     if (state === 'BLOCKED') flags.push(entry.blocker?.type === 'decision' ? 'needs-decision' : 'blocked');
     if (state === 'FAILED') flags.push('failed');
-    return { id: s.id, title: s.title, agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
+    const took = entry.started_at ? ((state === 'DONE' ? new Date(entry.updated_at) : now) - new Date(entry.started_at)) / 60000 : null;
+    return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
   });
   const done = steps.filter((s) => s.state === 'DONE').length;
   const byAgent = {};
@@ -355,7 +379,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const rank = { 'needs-decision': 0, stalled: 1, failed: 2, blocked: 3, long: 4 };
   const attention = steps.flatMap((s) => s.flags.map((flag) => ({ step: s.id, flag }))).sort((a, b) => rank[a.flag] - rank[b.flag]);
   const plans = loadPlans(dir);
-  return { revision: plan.revision, revisions: plans.length, pending_revisions: plans.filter((p) => p.approval === 'proposed').map((p) => p.revision), intent: plan.intent, task: plan.task, progress: { done, total: steps.length, percent: Math.round((done / steps.length) * 100) }, agents: Object.values(byAgent), steps, superseded: [...supersededIds(dir, plan)], attention, last_activity: activity, activity_source: source };
+  return { revision: plan.revision, story: plan.story || null, revisions: plans.length, pending_revisions: plans.filter((p) => p.approval === 'proposed').map((p) => p.revision), intent: plan.intent, task: plan.task, progress: { done, total: steps.length, percent: Math.round((done / steps.length) * 100) }, agents: Object.values(byAgent), steps, superseded: [...supersededIds(dir, plan)], attention, last_activity: activity, activity_source: source };
 }
 
 // ---- 정리 ----

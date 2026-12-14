@@ -280,60 +280,116 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(spawnSync(process.execPath, [cli, 'touch'], { cwd: nowhere, encoding: 'utf8' }).status, 0);
 }
 
-// TUI: 렌더·키 입력·전각 폭
+// TUI: Story → Task → Step 표, 단계 진행 막대, 단계 흐름, 상세 화면, 키 입력, 전각 폭
 {
   const tui = await import('./lib/plan-status-tui.mjs');
   const store = path.join(temporary, 'tui-store');
   const mk = (key, plan) => { const d = path.join(store, key); ps.initPlan(d, plan, at(0)); return d; };
-  const a = mk('repo/wt-a', { intent: '의도 A', steps: [{ id: 's1', title: '한글 제목이 긴 분석 단계', agent: 'backend' }, { id: 's2', title: '구현', agent: 'backend', depends_on: ['s1'] }] });
+  const a = mk('repo/wt-a', { intent: '의도 A', story: '인증 개편', task: { issue_url: 'https://example.com/o/r/issues/7' }, steps: [
+    { id: 's1', title: '한글 제목이 긴 분석 단계', agent: 'backend', detail: '첫 줄 내용\n- 둘째 줄', verify: '테스트 통과' },
+    { id: 's2', title: '구현', agent: 'backend', depends_on: ['s1'] }, { id: 's3', title: '문서', agent: 'docs', depends_on: ['s1'] }] });
   const b = mk('repo/wt-b', { intent: '의도 B', steps: [{ id: 'x1', title: '끝난 작업', agent: 'main' }] });
   ps.transition(a, { stepId: 's1', to: 'IN_PROGRESS', now: at(0) });
+  ps.noteStep(a, { stepId: 's1', note: '자료 조사 중', now: at(1) });
   ps.transition(a, { stepId: 's1', to: 'BLOCKED', type: 'decision', reason: '인증 방식 결정 필요', now: at(1) });
   ps.transition(b, { stepId: 'x1', to: 'IN_PROGRESS', now: at(0) });
   ps.transition(b, { stepId: 'x1', to: 'DONE', now: at(1) });
+  // 메모는 상태를 바꾸지 않는다
+  assert.equal(ps.mergedSteps(a).s1.state, 'BLOCKED');
+  raises(() => ps.noteStep(a, { stepId: 's1', note: ' ' }), /메모/);
+  raises(() => ps.noteStep(a, { stepId: 'nope', note: 'x' }), /없는 Step/);
   const tasks = ps.listTasks(store, { now: at(2) });
+  assert.equal(tasks.find((x) => x.key === 'repo/wt-a').story, '인증 개편');
   const state = tui.initState();
-  let lines = tui.render(tasks, state, { width: 80, height: 24, color: false });
-  assert.equal(lines.length, 24);
-  for (const line of lines) assert.ok(tui.cellWidth(line) <= 80, '한 줄이 화면 폭을 넘는다: ' + line);
-  const text = lines.join('\n');
-  assert.match(text, /2개 Task · 주의 필요 1/);
-  assert.match(text, /▾ repo\/wt-a {2}r1 .* 0\/2 {2}\[진행\] {2}! 판단 필요/);
-  assert.match(text, /■ s1 한글 제목이 긴 분석 단계 {2}\[판단 필요\]/);
-  assert.match(text, /▸ repo\/wt-b .* 1\/1 {2}\[종료\]/, '끝난 Task 는 접혀서 시작한다');
+  const opts = { width: 150, height: 30, color: false, now: at(2) };
+  let lines = tui.render(tasks, state, opts);
+  assert.equal(lines.length, 30);
+  for (const l of lines) assert.ok(tui.cellWidth(l) <= 150, '한 줄이 화면 폭을 넘는다: ' + l);
+  let text = lines.join('\n');
+  assert.match(text, /Story 1 · Task 2 · 주의 1/);
+  assert.match(text, /▾ 인증 개편 +■·· +0\/3 +wt-a › s1/, 'Story 행: 단계 막대와 현재 단계');
+  assert.match(text, /▾ wt-a {2}#7 +■·· +0\/3 +s1 한글 제목이 긴 분석 단계 /, 'Task 행: 칸 하나가 Step 하나');
+  assert.match(text, /■ s1 {2}한글 제목이 긴 분석 단계 +막힘 .*backend .*판단: 인증 방식 결정 필요/);
+  assert.match(text, /· s2 {2}구현 +대기 .*선행: s1/);
+  assert.match(text, /▸ \(Story 없음\) +█ +1\/1 +완료/, '끝난 Story 는 접혀서 시작한다');
   assert.doesNotMatch(text, /x1 끝난 작업/);
-  // 키 입력: 아래로 이동해 Step 선택 → 상세에 막힘 사유가 보인다
+  // Task 행을 고르면 하단에 단계 흐름(선행 관계 층)이 나온다
   let rows = tui.buildRows(tasks, state);
-  for (const key of ['down', 'down']) tui.handleKey(state, key, rows);
-  lines = tui.render(tasks, state, { width: 80, height: 24, color: false });
-  assert.match(lines.join('\n'), /막힘\(decision\): 인증 방식 결정 필요/);
-  // 종료된 Task 펼치기: 마지막 Task 로 이동 후 Enter
+  state.cursor = rows.findIndex((r) => r.kind === 'task' && r.task.key === 'repo/wt-a');
+  text = tui.render(tasks, state, opts).join('\n');
+  assert.match(text, /wt-a {2}#7 단계 흐름 {3}의도: 의도 A/);
+  assert.match(text, /■ s1 → \[· s2 · · s3\]/);
+  assert.deepEqual(tui.flowLayers(tasks[0].steps).map((l) => l.map((s) => s.id)), [['s1'], ['s2', 's3']]);
+  // 막대가 폭을 넘으면 앞쪽 완료 구간을 줄인다
+  const many = Array.from({ length: 30 }, (_, i) => ({ state: i < 20 ? 'DONE' : i === 20 ? 'IN_PROGRESS' : 'PENDING' }));
+  const seg = tui.segments(many, 15);
+  assert.equal(seg[0][0], '█×20');
+  assert.ok(seg.reduce((n, [x]) => n + x.length, 0) <= 15);
+  // Step 행에서 Enter → 상세 화면(내용·완료 기준·막힌 사유·기록), Esc → 목록
+  state.cursor = rows.findIndex((r) => r.id === 's:repo/wt-a:s1');
+  tui.handleKey(state, 'enter', rows);
+  lines = tui.render(tasks, state, opts);
+  for (const l of lines) assert.ok(tui.cellWidth(l) <= 150);
+  for (const l of tui.render(tasks, state, { ...opts, width: 60 })) assert.equal(tui.cellWidth(l), 60, '좁은 화면에서도 폭을 지킨다');
+  text = lines.map((l) => l.trimEnd()).join('\n');
+  assert.match(text, /Plan 현황 › 인증 개편 › wt-a {2}#7 › s1/);
+  assert.match(text, /상태 {2}막힘\(decision\) {4}담당 {2}backend/);
+  assert.match(text, / 내용\n {3}첫 줄 내용\n {3}- 둘째 줄/);
+  assert.match(text, / 완료 기준\n {3}테스트 통과/);
+  assert.match(text, / 막힌 사유\n {3}\d\d:\d\d {2}인증 방식 결정 필요/);
+  assert.match(text, /\d\d:\d\d {2}시작 {2}backend\n {3}\d\d:\d\d {2}메모: 자료 조사 중 {2}backend\n {3}\d\d:\d\d {2}막힘\(decision\): 인증 방식 결정 필요/);
+  tui.handleKey(state, 'down', rows);
+  assert.equal(tui.render(tasks, state, { ...opts, height: 40 }).length, 40);
+  assert.equal(state.scroll, 0, '내용이 화면보다 짧으면 스크롤하지 않는다');
+  tui.handleKey(state, 'esc', rows);
+  assert.equal(state.view, null);
+  assert.match(tui.render(tasks, state, opts).join('\n'), /단계 진행/);
+  // 내용이 없는 Step 의 상세
+  rows = tui.buildRows(tasks, state);
+  state.cursor = rows.findIndex((r) => r.id === 's:repo/wt-a:s2');
+  tui.handleKey(state, 'right', rows);
+  assert.match(tui.render(tasks, state, opts).join('\n'), /Plan 에 적힌 내용이 없습니다/);
+  tui.handleKey(state, 'left', rows);
+  // 끝난 Story 펼치기
+  rows = tui.buildRows(tasks, state);
   tui.handleKey(state, 'G', rows);
   tui.handleKey(state, 'enter', rows);
   rows = tui.buildRows(tasks, state);
   tui.handleKey(state, 'down', rows);
   tui.handleKey(state, 'enter', rows);
-  assert.match(tui.render(tasks, state, { width: 80, height: 24, color: false }).join('\n'), /✔ x1 끝난 작업/);
+  assert.match(tui.render(tasks, state, opts).join('\n'), /✔ x1 {2}끝난 작업/);
   // ← 는 접기 또는 부모로 이동
   rows = tui.buildRows(tasks, state);
-  const stepIndex = rows.findIndex((r) => r.id === 's:repo/wt-a:s1');
-  state.cursor = stepIndex;
+  state.cursor = rows.findIndex((r) => r.id === 's:repo/wt-a:s1');
   tui.handleKey(state, 'left', rows);
-  assert.equal(rows[state.cursor].kind, 'agent');
+  assert.equal(rows[state.cursor].kind, 'task');
   // 주의 항목만 보기
   tui.handleKey(state, 'a', rows);
-  const filtered = tui.render(tasks, state, { width: 80, height: 24, color: false }).join('\n');
+  const filtered = tui.render(tasks, state, opts).join('\n');
   assert.match(filtered, /주의 항목만/);
-  assert.doesNotMatch(filtered, /wt-b/);
+  assert.doesNotMatch(filtered, /wt-b|s2 {2}구현/);
   assert.equal(tui.handleKey(state, 'q', rows).quit, true);
-  assert.deepEqual(tui.parseKeys('\x1b[A\x1b[Bj q'), ['up', 'down', 'j', 'space', 'q']);
+  assert.deepEqual(tui.parseKeys('\x1b[A\x1b[Bj q\x1b'), ['up', 'down', 'j', 'space', 'q', 'esc']);
   assert.equal(tui.fit('a\x1b[2Jb', 6), 'a [2Jb');
   // 색상 코드는 color 옵션일 때만 들어간다
-  assert.match(tui.render(tasks, tui.initState(), { width: 80, height: 24, color: true }).join('\n'), /\x1b\[31m/);
+  assert.match(tui.render(tasks, tui.initState(), { ...opts, color: true }).join('\n'), /\x1b\[31m/);
+  assert.doesNotMatch(tui.render(tasks, tui.initState(), opts).join('\n'), /\x1b/);
+  // detail·verify 변경은 문구 변경이라 승인이 필요하다. story 는 자유롭게 바꾼다
+  const rv = fresh();
+  ps.initPlan(rv, { intent: 'i', story: 'A', steps: [{ id: 'k', title: 'K', detail: '처음' }] }, at(0));
+  assert.equal(ps.revisePlan(rv, { intent: 'i', story: 'B', steps: [{ id: 'k', title: 'K', detail: '처음' }] }, { reason: '묶음 변경', now: at(1) }).plan.approval, 'approved');
+  assert.equal(ps.currentPlan(rv).story, 'B');
+  assert.equal(ps.revisePlan(rv, { intent: 'i', steps: [{ id: 'k', title: 'K', detail: '바뀜' }] }, { reason: '내용 변경', now: at(2) }).plan.approval, 'proposed');
+  raises(() => ps.initPlan(fresh(), { intent: 'i', story: 3, steps: [{ id: 'k', title: 'K', detail: 1 }] }), /story 는 문자열[\s\S]*detail 는 문자열/);
+  // CLI step note
+  const noteRun = spawnSync(process.execPath, [cli, '--dir', a, 'step', 'note', 's2', '--note', '착수 전 메모'], { encoding: 'utf8' });
+  assert.equal(noteRun.status, 0, noteRun.stderr);
+  assert.equal(ps.mergedSteps(a).s2.note, '착수 전 메모');
+  assert.equal(ps.mergedSteps(a).s2.state, 'PENDING');
   // CLI --once: 파이프로 한 화면 출력
   const once = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, NO_COLOR: '1' } });
   assert.equal(once.status, 0, once.stderr);
-  assert.match(once.stdout, /repo\/wt-a/);
+  assert.match(once.stdout, /인증 개편/);
   // 빈 저장소
   const empty = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: path.join(temporary, 'nowhere') } });
   assert.match(empty.stdout, /등록된 Plan 이 없습니다/);
@@ -357,7 +413,8 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     } else if (schema.type === 'array') for (const [i, item] of value.entries()) if (schema.items) check(item, schema.items, where + '[' + i + ']', defs);
   };
   const dir = fresh();
-  ps.initPlan(dir, { ...base, steps: [...base.steps.slice(0, 2).map((s, i) => ({ ...s, verify: '확인', ...(i ? {} : { replaces: [] }) }))] }, at(0));
+  ps.initPlan(dir, { ...base, story: '묶음', steps: [...base.steps.slice(0, 2).map((s, i) => ({ ...s, verify: '확인', detail: '내용', ...(i ? {} : { replaces: [] }) }))] }, at(0));
+  ps.noteStep(dir, { stepId: 's2', note: '메모만', now: at(0) });
   ps.transition(dir, { stepId: 's1', to: 'IN_PROGRESS', now: at(0) });
   ps.transition(dir, { stepId: 's1', to: 'BLOCKED', type: 'external', reason: '권한', note: '메모', now: at(1) });
   const revised = copy(base); revised.steps = revised.steps.slice(0, 2); revised.steps.push({ id: 's9', title: '추가', depends_on: ['s2'] });

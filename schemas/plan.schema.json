@@ -37,6 +37,10 @@
       "type": "string",
       "minLength": 1
     },
+    "story": {
+      "type": "string",
+      "description": "같은 값의 Task 를 TUI 에서 한 Story 로 묶는다"
+    },
     "task": {
       "type": "object",
       "properties": {
@@ -124,8 +128,13 @@
           "type": "number",
           "exclusiveMinimum": 0
         },
+        "detail": {
+          "type": "string",
+          "description": "이 Step 에서 할 일(여러 줄 가능)"
+        },
         "verify": {
-          "type": "string"
+          "type": "string",
+          "description": "완료 기준"
         },
         "replaces": {
           "type": "array",

@@ -12,7 +12,8 @@ const HELP = `plan-status <명령> [옵션]
   link [--worktree 경로]                   중앙 저장소를 만들고 <worktree>/tmp/plan-status 심볼릭 링크 생성
 Plan
   init --file plan.json [--activity hook|files]
-                                           Plan 등록(개정 1). intent·steps 필수. Hook 이 없는 에이전트는 --activity files
+                                           Plan 등록(개정 1). intent·steps 필수, story·Step 의 detail·verify 선택.
+                                           Hook 이 없는 에이전트는 --activity files
   activity hook|files                      정체 판정의 활동 기준 변경
   revise --file plan.json --reason 사유 [--approve]
                                            개정본 추가. Step 추가·삭제·문구 변경은 사용자 승인 필요(--approve)
@@ -20,6 +21,7 @@ Plan
 Step 상태 (에이전트용)
   step start|done|fail <id> [--note 메모] [--agent 이름]
   step block <id> --type decision|dependency|external|error --reason 사유
+  step note <id> --note 메모                상태는 그대로 두고 진행 메모만 남김
   touch                                    활동 시각 갱신(Hook 용, 출력 없음)
 조회
   list [--json]                            모든 Task 한 줄 요약
@@ -96,8 +98,13 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
       case 'approve': { const p = ps.approveRevision(resolveDir(options), Number(sub)); io.out('개정 r' + p.revision + ' 승인'); return 0; }
       case 'reject': { const p = ps.rejectRevision(resolveDir(options), Number(sub)); io.out('개정 r' + p.revision + ' 거부'); return 0; }
       case 'step': {
+        if (sub === 'note') {
+          if (!third) throw new ps.PlanStatusError('사용법: step note <id> --note 메모');
+          ps.noteStep(resolveDir(options), { stepId: third, agent: options.agent, note: options.note });
+          io.out(third + ' 메모 기록'); return 0;
+        }
         const to = { start: 'IN_PROGRESS', done: 'DONE', fail: 'FAILED', block: 'BLOCKED' }[sub];
-        if (!to || !third) throw new ps.PlanStatusError('사용법: step start|done|fail|block <id>');
+        if (!to || !third) throw new ps.PlanStatusError('사용법: step start|done|fail|block|note <id>');
         ps.transition(resolveDir(options), { stepId: third, to, agent: options.agent, type: options.type, reason: options.reason, note: options.note });
         io.out(third + ' → ' + to); return 0;
       }
