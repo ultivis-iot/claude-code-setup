@@ -167,6 +167,23 @@ function excludeLink(worktree) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, (text && !text.endsWith('\n') ? '\n' : '') + '/tmp/plan-status\n');
 }
+// 같은 경로에 다른 브랜치로 새로 만든 worktree 가 이전 작업의 기록을 이어 쓰지 않게, 기록의 branch 가 지금 브랜치와 다르면
+// 기록을 같은 저장소 아래 '<이름>.archived-<시각>' 으로 옮긴다(삭제하지 않음). branch 가 없는 기존 기록과 브랜치를 모를 때는 그대로 쓴다.
+export function currentBranch(worktree) { const r = git(['branch', '--show-current'], worktree); return r.ok ? r.out : ''; }
+export function archiveIfOtherBranch(dir, branch, now = new Date()) {
+  if (!branch || !fs.existsSync(dir)) return null;
+  return withLockFile(recordLockFile(dir), () => {
+    const meta = readJson(path.join(dir, 'meta.json'));
+    if (!meta?.branch || meta.branch === branch) return null;
+    if (!isInsideStore(dir, path.dirname(path.dirname(dir)))) fail(dir + ' 이(가) 중앙 저장소 밖이라 보관하지 않았습니다');
+    const archived = dir + '.archived-' + now.toISOString().replace(/[:.]/g, '-');
+    acquireLock(path.join(dir, '.lock')); // 진행 중인 상태 변경이 끝난 뒤 옮긴다
+    fs.renameSync(dir, archived); // 잠금 파일도 함께 옮겨진다
+    releaseLock(path.join(archived, '.lock'));
+    atomicWrite(path.join(archived, 'meta.json'), { ...meta, archived_at: now.toISOString() });
+    return archived;
+  });
+}
 export function link(worktree, { store = storeRoot() } = {}) {
   worktree = fs.realpathSync(worktree);
   const { repoPath, key } = resolveKey(worktree);
@@ -174,10 +191,12 @@ export function link(worktree, { store = storeRoot() } = {}) {
   const linkPath = path.join(worktree, 'tmp', 'plan-status');
   // tmp 자체가 심볼릭 링크(저장소에 커밋된 것일 수 있음)면 그 대상 아래에 쓰지 않는다
   try { if (fs.lstatSync(path.dirname(linkPath)).isSymbolicLink()) fail(path.dirname(linkPath) + ' 이(가) 심볼릭 링크라 연결하지 않았습니다'); } catch (error) { if (error instanceof PlanStatusError) throw error; }
-  const dir = ensureStoreDir(store, key);
+  const branch = currentBranch(worktree);
+  let dir = ensureStoreDir(store, key);
+  if (archiveIfOtherBranch(dir, branch)) dir = ensureStoreDir(store, key);
   const metaFile = path.join(dir, 'meta.json');
   const previousMeta = readJson(metaFile) || {};
-  atomicWrite(metaFile, { ...previousMeta, schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: previousMeta.created_at || new Date().toISOString() });
+  atomicWrite(metaFile, { ...previousMeta, schema_version: 1, repo_path: repoPath, worktree_path: worktree, ...(branch ? { branch } : {}), created_at: previousMeta.created_at || new Date().toISOString() });
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
   excludeLink(worktree);
   const target = fs.realpathSync(dir);
@@ -202,7 +221,8 @@ export function planFiles(dir) {
   try { names = fs.readdirSync(dir); } catch { return []; }
   return names.map((n) => /^plan\.r(\d+)\.json$/.exec(n)).filter(Boolean).map((m) => ({ revision: Number(m[1]), file: path.join(dir, m[0]) })).sort((a, b) => a.revision - b.revision);
 }
-export function loadPlans(dir) { return planFiles(dir).map((p) => readJson(p.file)); }
+// 목록을 읽은 뒤 지워진 개정 파일(init 의 가져온 기록 대체 등)은 건너뛴다
+export function loadPlans(dir) { return planFiles(dir).map((p) => readJson(p.file)).filter(Boolean); }
 export function currentPlan(dir) {
   const plans = loadPlans(dir).filter((p) => p.approval === 'approved');
   return plans.length ? plans[plans.length - 1] : null;
@@ -250,22 +270,20 @@ function initPlanLocked(dir, input, now) {
   writeNewRevision(dir, plan);
   return plan;
 }
-// import 가 따로 준비한 기록(prepared)으로 dir 을 바꾼다. 잠금 안에서 출처를 다시 확인해, 그 사이 에이전트가 직접 등록했으면
-// 바꾸지 않고 false 를 돌려준다. 디렉터리 이름 바꾸기로 공개하므로 실패해도 기존 기록이 반쪽으로 남지 않는다.
+// import 가 따로 준비한 기록(prepared)으로 dir 의 내용을 바꾼다. init 과 같은 잠금 안에서 출처를 다시 확인해, 그 사이 에이전트가
+// 직접 등록했으면 바꾸지 않고 false 를 돌려준다. 디렉터리는 그대로 두고 파일 단위로 옮겨 링크·조회가 끊기는 구간이 없다.
+// meta(source: imported)를 먼저 옮기므로 중간에 멈춰도 다음 import 가 다시 바꾼다.
 export function replaceImported(dir, prepared) {
-  return withLockFile(recordLockFile(dir), () => {
-    if (!fs.existsSync(dir)) { fs.renameSync(prepared, dir); return true; }
-    const dirLock = path.join(dir, '.lock');
-    acquireLock(dirLock);
+  return withLockFile(recordLockFile(dir), () => withLock(dir, () => {
     const meta = readJson(path.join(dir, 'meta.json'));
-    if (currentPlan(dir) && meta?.source !== 'imported') { releaseLock(dirLock); return false; }
-    const old = path.join(path.dirname(dir), '.' + path.basename(dir) + '.replaced-' + process.pid + '-' + Date.now());
-    fs.renameSync(dir, old); // 잠금 파일도 함께 옮겨진다
-    try { fs.renameSync(prepared, dir); }
-    catch (error) { fs.renameSync(old, dir); releaseLock(dirLock); throw error; }
-    fs.rmSync(old, { recursive: true, force: true });
+    if (currentPlan(dir) && meta?.source !== 'imported') return false;
+    fs.renameSync(path.join(prepared, 'meta.json'), path.join(dir, 'meta.json'));
+    for (const p of planFiles(dir)) fs.rmSync(p.file, { force: true });
+    fs.rmSync(path.join(dir, 'status'), { recursive: true, force: true });
+    fs.rmSync(path.join(dir, 'activity.json'), { force: true });
+    for (const name of fs.readdirSync(prepared)) if (name !== '.lock') fs.renameSync(path.join(prepared, name), path.join(dir, name));
     return true;
-  });
+  }));
 }
 // 순서·의존성·담당 변경이거나 replaces 로 완전히 대응되는 분할만 자동 승인한다. 그 밖(Step 추가·삭제·문구 변경)은 사용자 승인이 필요하다.
 export function classifyRevision(previous, nextSteps) {
@@ -277,7 +295,8 @@ export function classifyRevision(previous, nextSteps) {
   for (const [id, step] of after) if (before.has(id) && (before.get(id).title !== step.title || (before.get(id).detail || '') !== (step.detail || '') || (before.get(id).verify || '') !== (step.verify || ''))) reasons.push('문구 변경: ' + id);
   // 분할: 삭제한 Step 하나를 새 Step 2개 이상이 각각 replaces 로 대신한다. 1:1 대체는 문구 변경과 같아서, 병합은 삭제와 같아서 승인이 필요하다.
   const replacers = new Map();
-  for (const id of added) for (const r of after.get(id).replaces || []) replacers.set(r, [...(replacers.get(r) || []), id]);
+  // 제거된 Step 하나만 대신하는 새 Step 만 센다(중복 참조·여러 Step 을 대신하는 병합 항목은 분할 근거가 아니다)
+  for (const id of added) { const r = after.get(id).replaces || []; if (r.length === 1) replacers.set(r[0], [...(replacers.get(r[0]) || []), id]); }
   const isSplit = (id) => removed.includes(id) && (replacers.get(id) || []).length >= 2;
   const unmatchedRemoved = removed.filter((id) => !isSplit(id));
   const unmatchedAdded = added.filter((id) => { const r = after.get(id).replaces || []; return r.length !== 1 || !isSplit(r[0]); });
@@ -528,7 +547,8 @@ export function listTasks(store = storeRoot(), options = {}) {
       const info = analyze(dir, options);
       if (!info) continue;
       const meta = readJson(path.join(dir, 'meta.json')) || {};
-      const alive = meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
+      // 보관한 기록(같은 경로의 새 worktree 로 옮겨 둔 이전 작업)은 worktree 가 있어도 진행 중이 아니다
+      const alive = meta.archived_at ? false : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
       const complete = info.progress.done === info.progress.total;
       out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
     }

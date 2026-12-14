@@ -6,6 +6,7 @@
 
 - 실제 파일: `~/.local/share/plan-status/<저장소>/<worktree>/` (`PLAN_STATUS_STORE` 또는 `XDG_DATA_HOME` 으로 변경)
 - worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다. 직접 만들 때는 `plan-status link`.
+- `link` 는 `meta.json` 에 현재 브랜치(`branch`)를 남긴다. 같은 worktree 경로에 다른 브랜치로 새 worktree 를 만들고 연결하면(`wt-add` 가 브랜치 번호로 같은 경로를 고르는 경우) 이전 기록을 같은 저장소 아래 `<worktree 이름>.archived-<시각>` 으로 옮기고(삭제하지 않음) 새 기록을 만든다. 옮긴 기록은 `meta.json` 의 `archived_at` 이 붙고 목록에서 `중단`(완료면 `종료`)으로 보인다. `branch` 가 없는 기존 기록은 그대로 쓴다. `import` 도 같은 기준으로 보관한 뒤 가져온다.
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
 - 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이거나 `tmp` 가 심볼릭 링크면 거부한다. 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없거나 중앙 저장소 밖을 가리키면 아무것도 쓰지 않고 멈춘다.
 - 기록은 자동으로 지우지 않는다. `prune` 이 `종료` Task 중 마지막 활동이 `--days`(기본 30)일보다 오래된 것을 보여주고, `--yes` 일 때만 지운다. `--include-stopped` 는 `중단` Task 도 대상에 넣는다.
@@ -15,7 +16,7 @@
 | `plan.rN.json` | Plan 개정본. 덮어쓰지 않고 번호를 늘린다 | `schemas/plan.schema.json` |
 | `status/<agent>.json` | 에이전트별 Step 상태와 이벤트 이력. 파일명은 담당 이름을 일대일로 인코딩한다(영문·숫자·`-` 는 그대로, 나머지 바이트는 `_XX`) | `schemas/plan-status.schema.json` |
 | `activity.json` | 마지막 활동 시각(정체 판정용) | - |
-| `meta.json` | 저장소·worktree 경로 | - |
+| `meta.json` | 저장소·worktree 경로, 브랜치 | - |
 
 ## Plan 입력
 
@@ -135,3 +136,11 @@ wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro
 - 저장 키는 `<메인 체크아웃 폴더 이름>/<worktree 폴더 이름>` 이다. 폴더 이름이 같은 서로 다른 저장소에서 같은 이름의 worktree 를 만들면 같은 기록 디렉터리를 함께 쓴다.
 - Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있어야 쓸 수 있다.
 - `files` 활동 기준은 파일을 읽기만 하는 단계를 활동으로 보지 못한다.
+- 같은 worktree 에서 브랜치 이름을 바꾼 뒤 `link` 를 다시 실행하면 다른 작업으로 보고 기록을 보관한다(보관본은 남는다).
+- 같은 저장소에서 다른 부모 폴더에 같은 이름의 worktree 를 만들면(`wt-add` 밖에서 직접 만든 경우) 두 worktree 가 같은 기록을 쓰고, `touch` 활동도 섞여 정체 경고가 늦어질 수 있다.
+- `prune --yes` 는 고른 뒤 지우기 전까지 기록을 다시 확인하지 않는다. 30일 넘게 멈춘 종료 기록이 그 짧은 사이에 개정되는 경우는 다루지 않는다.
+- 담당 상태 파일명은 대소문자를 그대로 쓴다. 대소문자를 구분하지 않는 파일시스템(macOS 기본, Windows)에서 `QA`·`qa` 처럼 대소문자만 다른 담당을 한 Plan 에 함께 쓰면 두 번째 담당의 기록이 거부된다.
+- 이미 시작했거나 끝난 Step 에 개정으로 미완료 선행 Step 을 더해도 그 Step 의 상태는 되돌리지 않는다. 선행 조건은 시작(`step start`) 때만 확인한다.
+- 상태·개정 파일이 손상되면(직접 편집 등, 쓰기는 원자적) `list`·TUI 가 오류로 멈춘다. 오류에 나온 파일을 고치거나 그 기록을 지운다.
+- TUI 는 방향키 등 이스케이프 시퀀스가 여러 입력 조각으로 나뉘어 도착하면(느린 원격 연결) 단독 Esc 로 처리할 수 있다.
+- 저장소 `.gitignore` 가 `!/tmp/plan-status` 로 무시를 명시적으로 해제하면 `info/exclude` 가 적용되지 않아 링크가 미추적 파일로 남고 `wr` 이 삭제를 거부할 수 있다.

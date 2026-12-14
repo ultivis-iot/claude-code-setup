@@ -902,5 +902,74 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(written.join(''), /\x1b\[\?25h\x1b\[\?1049l$/, '커서와 화면을 복구한다');
 }
 
+// 2라운드 리뷰: 같은 경로 새 worktree, 분할 판정, 가져오기의 Plan 문서, 가져온 기록 교체
+{
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const store = path.join(temporary, 'r2-store');
+  const repo = path.join(temporary, 'r2-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const wt = path.join(temporary, 'r2-42');
+  git(repo, 'worktree', 'add', '-q', '-b', 'feature/42-first', wt);
+  const first = ps.link(wt, { store });
+  ps.initPlan(path.join(wt, 'tmp/plan-status'), base);
+  ps.transition(path.join(wt, 'tmp/plan-status'), { stepId: 's1', to: 'IN_PROGRESS' });
+  assert.equal(JSON.parse(readFileSync(path.join(first.dir, 'meta.json'), 'utf8')).branch, 'feature/42-first', 'link 는 브랜치를 기록한다');
+  git(repo, 'worktree', 'remove', '--force', wt);
+  // 같은 경로에 다른 브랜치로 새 worktree: 이전 기록은 옆으로 옮기고(삭제 아님) 새 기록을 만든다
+  git(repo, 'worktree', 'add', '-q', '-b', 'feature/42-second', wt);
+  const second = ps.link(wt, { store });
+  assert.equal(ps.currentPlan(second.dir), null, '새 작업은 이전 Plan 을 이어 쓰지 않는다');
+  assert.equal(JSON.parse(readFileSync(path.join(second.dir, 'meta.json'), 'utf8')).branch, 'feature/42-second');
+  const archived = readdirSync(path.dirname(second.dir)).filter((n) => n.startsWith('r2-42.archived-'));
+  assert.equal(archived.length, 1, '이전 기록을 보관한다');
+  const archivedDir = path.join(path.dirname(second.dir), archived[0]);
+  assert.deepEqual(ps.currentPlan(archivedDir).steps.map((s) => s.id), ['s1', 's2', 's3']);
+  assert.equal(ps.mergedSteps(archivedDir).s1.state, 'IN_PROGRESS');
+  ps.initPlan(path.join(wt, 'tmp/plan-status'), base);
+  const byKey = Object.fromEntries(ps.listTasks(store).map((t) => [t.key, t.lifecycle]));
+  assert.equal(byKey['r2-repo/r2-42'], '진행');
+  assert.equal(byKey['r2-repo/' + archived[0]], '중단', '보관한 기록은 진행 중으로 보이지 않는다');
+  // 같은 브랜치로 다시 link 하면 그대로 쓴다. branch 가 없는 기존 기록도 그대로 쓴다
+  assert.equal(ps.link(wt, { store }).created, false);
+  assert.ok(ps.currentPlan(second.dir));
+  const metaFile = path.join(second.dir, 'meta.json');
+  const { branch: _b, ...legacy } = JSON.parse(readFileSync(metaFile, 'utf8'));
+  writeFileSync(metaFile, JSON.stringify(legacy));
+  ps.link(wt, { store });
+  assert.ok(ps.currentPlan(second.dir), 'branch 가 없는 기존 기록은 보관하지 않는다');
+  assert.equal(readdirSync(path.dirname(second.dir)).filter((n) => n.includes('.archived-')).length, 1);
+
+  // 가져오기도 다른 브랜치의 직접 등록 기록을 건너뛰지 않고 보관한 뒤 가져온다
+  const imp = await import('./lib/plan-status-import.mjs');
+  const noPr = () => null;
+  git(repo, 'worktree', 'remove', '--force', wt);
+  git(repo, 'worktree', 'add', '-q', '-b', 'feature/42-third', wt);
+  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n셋째\n\n## 범위\n\n1. 하나\n');
+  const r = imp.importWorktree(wt, { store, pullRequest: noPr });
+  assert.equal(r.phase, 'Plan 작성 중', 'tmp/ 를 무시하지 않는 저장소에서 Plan 문서만 있으면 구현 전이다');
+  const imported = JSON.parse(readFileSync(metaFile, 'utf8'));
+  assert.equal(imported.source, 'imported');
+  assert.equal(imported.branch, 'feature/42-third');
+  assert.equal(readdirSync(path.dirname(second.dir)).filter((n) => n.includes('.archived-')).length, 2);
+  // 가져온 기록 교체는 같은 디렉터리 안에서 한다(디렉터리가 사라지는 구간이 없음)
+  const inode = lstatSync(second.dir).ino;
+  writeFileSync(path.join(wt, 'g'), 'y');
+  assert.equal(imp.importWorktree(wt, { store, pullRequest: noPr }).phase, '구현 중', '구현 파일이 있으면 구현 중');
+  assert.equal(lstatSync(second.dir).ino, inode);
+  assert.deepEqual(readdirSync(path.dirname(second.dir)).filter((n) => n.startsWith('.')), []);
+  git(repo, 'worktree', 'remove', '--force', wt);
+
+  // 분할 판정: 한 Step 만 대신하는 서로 다른 새 Step 만 센다
+  const prev = { steps: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] };
+  const dup = ps.classifyRevision(prev, [{ id: 'a', title: 'A' }, { id: 'x', title: 'X', replaces: ['b', 'b'] }]);
+  assert.ok(dup.reasons.some((m) => /삭제.*\bb\b/.test(m)), '중복 참조는 분할이 아니다: ' + dup.reasons);
+  const merge = ps.classifyRevision(prev, [{ id: 'x', title: 'X', replaces: ['a', 'b'] }, { id: 'y', title: 'Y', replaces: ['a'] }]);
+  assert.ok(merge.reasons.some((m) => /삭제.*\ba\b/.test(m)), '병합 항목은 분할 근거가 아니다: ' + merge.reasons);
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');

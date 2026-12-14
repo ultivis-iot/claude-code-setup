@@ -40,17 +40,20 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   catch (error) { if (error instanceof ps.PlanStatusError) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' }; throw error; }
   const dir = path.join(parent, path.basename(key));
   if (fs.existsSync(dir) && !ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
+  const branch = run('git', ['branch', '--show-current'], worktree) || '';
+  // 같은 경로에 다른 브랜치로 만든 worktree 면 이전 작업 기록을 보관하고 새로 가져온다
+  ps.archiveIfOtherBranch(dir, branch, now);
   const old = readJson(path.join(dir, 'meta.json'));
   if (ps.currentPlan(dir) && old?.source !== 'imported') return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
 
   const handoff = readJson(path.join(worktree, 'tmp', 'story-handoff.json'));
-  const branch = run('git', ['branch', '--show-current'], worktree) || '';
   const task = handoff?.tasks?.find((t) => t.branch === branch) || handoff?.tasks?.[0] || null;
   // base 는 worktree 안의 파일에서 온 값이라 옵션으로 읽히지 않게 커밋으로 먼저 확인한다
   const baseName = String(task?.base_branch || handoff?.story?.base_branch || '').trim();
   const base = baseName && !baseName.startsWith('-') ? run('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseName + '^{commit}'], worktree) : null;
   const ahead = base ? Number(run('git', ['rev-list', '--count', base + '..HEAD'], worktree) || 0) : 0;
-  const dirty = (run('git', ['status', '--porcelain'], worktree) || '').split('\n').filter(Boolean).length;
+  // Plan 문서·handoff·검증 스냅샷 같은 워크플로 산출물(tmp/)은 구현 변경으로 세지 않는다(tmp/ 를 무시하지 않는 저장소)
+  const dirty = (run('git', ['status', '--porcelain', '--', '.', ':(exclude,top)tmp'], worktree) || '').split('\n').filter(Boolean).length;
   const { intent, ranges } = parsePlanDoc(fs.readFileSync(planDoc, 'utf8'));
 
   const steps = [{ id: 'plan', title: 'Plan 작성' }];
@@ -76,18 +79,18 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   // PR 조회 중 에이전트가 직접 등록했으면 그 기록을 지우지 않는다. 준비 중 실패하면 기존 기록은 그대로다.
   const prepared = fs.mkdtempSync(path.join(parent, '.' + path.basename(key) + '.import-'));
   try {
-    const phase = buildRecord(prepared, { worktree, repoPath, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now });
+    const phase = buildRecord(prepared, { worktree, repoPath, branch, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now });
     if (!ps.replaceImported(dir, prepared)) return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
     return { worktree, key, phase };
   } finally { fs.rmSync(prepared, { recursive: true, force: true }); }
 }
 
-function buildRecord(dir, { worktree, repoPath, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now }) {
+function buildRecord(dir, { worktree, repoPath, branch, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now }) {
   const input = { intent: intent || task?.name || path.basename(worktree), steps };
   if (handoff?.story?.title) input.story = handoff.story.title;
   if (task?.issue_url) input.task = { issue_url: task.issue_url, ...(task.name ? { title: task.name } : {}) };
   ps.initPlan(dir, input, startAt);
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ schema_version: 1, source: 'imported', imported_at: now.toISOString(), repo_path: repoPath, worktree_path: worktree, activity_source: 'files', created_at: startAt.toISOString() }, null, 2) + '\n');
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ schema_version: 1, source: 'imported', imported_at: now.toISOString(), repo_path: repoPath, worktree_path: worktree, ...(branch ? { branch } : {}), activity_source: 'files', created_at: startAt.toISOString() }, null, 2) + '\n');
 
   const tr = (id, to, at) => ps.transition(dir, { stepId: id, to, now: at, agent: 'main' });
   let phase = 'Plan 작성 중';
