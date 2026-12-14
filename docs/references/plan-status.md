@@ -84,7 +84,7 @@ plan-status show [--json] | list [--json] | tui [--once]
 | `hook`(기본) | Claude Code | Step 갱신, 그리고 도구 호출마다 실행되는 `PostToolUse` hook 의 `touch` |
 | `files` | Hook 이 없는 에이전트(Codex, Kiro 등) | Step 갱신·`touch` 에 더해 worktree 의 바뀐 파일(추적·미추적, gitignore 제외, `tmp/plan-status` 제외) 수정 시각과 마지막 커밋 시각 |
 
-- Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다.
+- Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 hook 입력(stdin JSON)의 `cwd`, 없으면 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다.
 - Hook 이 없는 에이전트는 Plan 을 등록할 때 `init --file plan.json --activity files` 로 등록한다. 나중에 바꿀 때는 `plan-status activity files|hook`.
 - `files` 기준은 파일을 읽기만 하는 조사 단계를 활동으로 보지 못한다. 그런 Step 은 `est_minutes` 를 넉넉히 두거나 중간에 `touch` 를 실행한다.
 

@@ -200,6 +200,11 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     assert.notEqual(afterTouch, before);
     spawnSync(process.execPath, [cli, 'touch'], { cwd: wt, encoding: 'utf8' });
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity, afterTouch, '30초 안의 touch 는 다시 쓰지 않는다');
+    // hook 입력(stdin JSON)의 cwd 를 먼저 쓴다
+    utimesSync(path.join(dir, 'activity.json'), new Date(t0 - 60000), new Date(t0 - 60000));
+    const viaHook = spawnSync(process.execPath, [cli, 'touch'], { cwd: temporary, input: JSON.stringify({ hook_event_name: 'PostToolUse', cwd: path.join(wt) }), encoding: 'utf8' });
+    assert.equal(viaHook.status, 0, viaHook.stderr);
+    assert.notEqual(JSON.parse(readFileSync(path.join(dir, 'activity.json'))).last_activity, afterTouch, 'hook 입력의 cwd 로 찾은 worktree 에 기록한다');
     // CLI: activity 명령
     const activityRun = spawnSync(process.execPath, [cli, 'activity', 'hook'], { cwd: wt, encoding: 'utf8' });
     assert.equal(activityRun.status, 0, activityRun.stderr);
@@ -221,6 +226,9 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   writeFileSync(file, JSON.stringify(base));
   const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--dir', dir, '--store', store], { encoding: 'utf8' });
   const okRun = (...args) => { const r = run(...args); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  const badActivity = run('init', '--file', file, '--activity', 'agent');
+  assert.equal(badActivity.status, 1);
+  assert.equal(existsSync(path.join(dir, 'plan.r1.json')), false, '잘못된 활동 기준이면 Plan 을 등록하지 않는다');
   assert.match(okRun('init', '--file', file, '--activity', 'files'), /Plan 등록: r1 .*활동 기준: files/);
   okRun('step', 'start', 's1');
   const blocked = run('step', 'block', 's1', '--type', 'decision');

@@ -79,6 +79,7 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
     switch (command) {
       case 'link': { const r = ps.link(options.worktree || process.cwd()); io.out((r.created ? '연결: ' : '이미 연결됨: ') + r.linkPath + ' → ' + r.dir); return 0; }
       case 'init': {
+        if (options.activity && !ps.ACTIVITY_SOURCES.includes(options.activity)) throw new ps.PlanStatusError('활동 기준(--activity) 은 ' + ps.ACTIVITY_SOURCES.join('/') + ' 중 하나여야 합니다');
         const dir = resolveDir(options);
         const p = ps.initPlan(dir, readInput(options.file));
         if (options.activity) ps.setActivitySource(dir, options.activity);
@@ -101,8 +102,17 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
       }
       case 'touch': {
         // Hook 용: 현재 디렉터리에서 위로 올라가며 tmp/plan-status 를 찾는다. 없으면 아무것도 하지 않는다.
+        // Claude Code hook 은 stdin JSON 으로 cwd 를 넘긴다. 있으면 그 위치를 먼저 쓴다(세션 cwd 와 작업 위치가 다를 수 있음).
+        let start = process.cwd();
+        if (!process.stdin.isTTY) {
+          try {
+            const input = fs.readFileSync(0, 'utf8').trim();
+            const cwd = input ? JSON.parse(input)?.cwd : null;
+            if (typeof cwd === 'string' && fs.existsSync(cwd)) start = cwd;
+          } catch { /* hook 입력이 아니면 현재 디렉터리를 쓴다 */ }
+        }
         let dir = options.dir || null;
-        for (let cur = process.cwd(); !dir; cur = path.dirname(cur)) {
+        for (let cur = start; !dir; cur = path.dirname(cur)) {
           const candidate = path.join(cur, 'tmp', 'plan-status');
           if (fs.existsSync(candidate)) dir = candidate;
           else if (path.dirname(cur) === cur) break;
