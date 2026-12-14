@@ -450,6 +450,13 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     assert.deepEqual(plan.get('b').segs.map((x) => x[2]), ['run', 'rest']);
     assert.equal(plan.get('c').segs[0][0], at(25).getTime());
     assert.equal(plan.get('c').segs[0][1], at(55).getTime());
+    // 막힘·실패는 막힌(실패한) 시각부터 지금까지 막힘 색. 시작 전에 막힌 Step 도 예정이 아니라 막힘으로 그린다
+    const stopPlan = tui.schedule([
+      { id: 'p', state: 'BLOCKED', started_at: null, blocker: { since: at(4).toISOString() }, depends_on: [] },
+      { id: 'f', state: 'FAILED', started_at: at(0).toISOString(), failed_at: at(3).toISOString(), depends_on: [] },
+    ], at(10).getTime());
+    assert.deepEqual(stopPlan.get('p').segs, [[at(4).getTime(), at(10).getTime(), 'stop']]);
+    assert.deepEqual(stopPlan.get('f').segs, [[at(0).getTime(), at(3).getTime(), 'run'], [at(3).getTime(), at(10).getTime(), 'stop']]);
     // est_minutes 가 없으면 같은 Task 에서 끝난 Step(2개 이상)의 실제 소요 시간 중앙값을 쓴다
     const learnedPlan = tui.schedule([
       { id: 'a', state: 'DONE', started_at: at(0).toISOString(), finished_at: at(10).toISOString(), depends_on: [] },

@@ -1,5 +1,6 @@
-// plan-status TUI: 모든 Task 를 Story → Task → Step 표로 보여준다. 외부 의존성 없음.
-// 목록 화면: 행마다 단계 진행 막대(칸 하나 = Step 하나), 현재 단계, 담당, 경과, 주의 열. 하단에 선택한 Task 의 단계 흐름.
+// plan-status TUI(셸 wbs). 외부 의존성 없음. 화면은 간트(기본)와 표 두 가지이고 t 로 바꾼다.
+// 간트 화면: 왼쪽 Story·Task·Step·담당, 오른쪽 시간축 막대(실제 구간·예정 구간·지금 세로선).
+// 표 화면: 행마다 단계 진행 막대(칸 하나 = Step 하나), 현재 단계, 담당, 경과, 주의 열. 하단에 선택한 Task 의 단계 흐름.
 // 상세 화면: Step 행에서 Enter. 내용(detail), 완료 기준(verify), 막힌 사유, 기록(상태 변경·메모).
 import * as ps from './plan-status.mjs';
 
@@ -312,7 +313,12 @@ export function schedule(steps, now) {
     const est = (s.est_minutes ? s.est_minutes * ratio : learned || DEFAULT_EST) * MIN; const segs = [];
     if (s.state === 'DONE' && s.started_at) segs.push([t(s.started_at), t(s.finished_at), 'done']);
     else if (s.state === 'IN_PROGRESS' && s.started_at) { segs.push([t(s.started_at), now, 'run']); if (t(s.started_at) + est > now) segs.push([now, t(s.started_at) + est, 'rest']); }
-    else if ((s.state === 'BLOCKED' || s.state === 'FAILED') && s.started_at) { const since = s.blocker ? t(s.blocker.since) : now; segs.push([t(s.started_at), since, 'run'], [since, now, 'stop']); }
+    else if (s.state === 'BLOCKED' || s.state === 'FAILED') {
+      // 막힌(실패한) 시각부터 지금까지 막힘 색. 시작 전에 막힌 Step(PENDING → BLOCKED)은 막힌 시각부터만 그린다.
+      const since = s.blocker ? t(s.blocker.since) : s.failed_at ? t(s.failed_at) : now;
+      if (s.started_at && t(s.started_at) < since) segs.push([t(s.started_at), since, 'run']);
+      segs.push([since, Math.max(now, since), 'stop']);
+    }
     else {
       const ready = Math.max(now, ...(s.depends_on || []).filter((d) => byId.has(d)).map((d) => plan(byId.get(d), seen).end));
       segs.push([ready, ready + est, 'plan']);
@@ -331,7 +337,7 @@ const BAR = { done: ['█', 'green'], run: ['█', 'yellow'], stop: ['█', 'red
 const BAR_PLAIN = { done: '█', run: '▓', stop: '■', rest: '░', plan: '·' };
 function ganttColumns(width) {
   const wide = width >= 150; const mid = width >= 110;
-  const story = wide ? 16 : mid ? 12 : 0; const task = wide ? 22 : mid ? 18 : 14; const step = wide ? 28 : mid ? 22 : 18;
+  const story = wide ? 16 : mid ? 12 : width >= 90 ? 10 : 0; const task = wide ? 22 : mid ? 18 : 14; const step = wide ? 28 : mid ? 22 : 18;
   const agent = width >= 100 ? (wide ? 10 : 9) : 0; const flag = wide ? 18 : mid ? 12 : 8;
   const left = 1 + story + task + step + agent;
   return { story, task, step, agent, flag, left, line: Math.max(10, width - left - 2 - flag) };
