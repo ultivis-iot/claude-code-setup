@@ -73,6 +73,8 @@ export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest })
   if (failedAge >= 0 && failedAge < PR_CACHE_MS) return last();
   let pr;
   try { pr = pullRequest(cwd, branch); } catch { pr = undefined; }
+  // 쓸 수 없는 응답(state 가 OPEN·CLOSED·MERGED 가 아니거나 생성 시각이 없음)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
+  if (pr && !(Number.isFinite(new Date(pr.createdAt).getTime()) && ['OPEN', 'CLOSED', 'MERGED'].includes(pr.state))) pr = undefined;
   if (pr === undefined) {
     if (ps.isInsideStore(dir, store)) {
       const kept = sameBranch ? { at: cached.at, pr: cached.pr } : {};
@@ -83,8 +85,6 @@ export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest })
     return last();
   }
   pr = pr || null;
-  // 쓸 수 없는 값(생성 시각이 없음 등)은 PR 없음으로 본다
-  if (pr && !(Number.isFinite(new Date(pr.createdAt).getTime()) && ['OPEN', 'CLOSED', 'MERGED'].includes(pr.state))) pr = null;
   if (ps.isInsideStore(dir, store)) {
     const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
     try { fs.writeFileSync(temp, JSON.stringify({ branch, at: now.toISOString(), pr }) + '\n'); fs.renameSync(temp, file); }

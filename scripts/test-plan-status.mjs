@@ -1350,6 +1350,21 @@ if (process.platform !== 'win32') {
     rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
     assert.equal(ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => bad }).pull_request, null);
   }
+  // 쓸 수 없는 응답은 조회 실패로 본다: 직전 성공 값을 지우지 않는다
+  rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+  ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+  const badResp = ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => ({ number: 5, state: 'DRAFT', createdAt: nowT.toISOString() }) });
+  assert.deepEqual(badResp.pull_request, expected, '잘못된 응답이어도 마지막 성공 값');
+  assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr.number, 21, '캐시의 성공 값을 덮어쓰지 않는다');
+  // TUI 의 이슈 번호는 /issues/N 만(pull 주소는 이슈가 아니다)
+  {
+    const tuiMod = await import('./lib/plan-status-tui.mjs');
+    const mkRow = (url) => ({ ...ps.listTasks(store, { now: later(400000), pullRequest: () => undefined }).find((x) => x.key === key), task: { issue_url: url }, pull_request: null });
+    const draw = (url) => tuiMod.render([mkRow(url)], tuiMod.initState({ mode: 'table' }), { width: 140, height: 20, color: false, now: later(400000) }).join('\n');
+    assert.match(draw('https://example.invalid/o/r/issues/12'), /pr-imp-wt\s+#12/);
+    assert.doesNotMatch(draw('https://example.invalid/o/r/pull/12'), /#12/);
+    assert.doesNotMatch(draw('https://www.notion.so/ws/Task-abc123def456'), /pr-imp-wt\s+#/);
+  }
   // url 이 없는 예전 캐시는 url: null
   writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: '22-native', at: nowT.toISOString(), pr: { number: 9, state: 'MERGED', createdAt: nowT.toISOString() } }));
   assert.deepEqual(ps.analyze(nativeDir, { now: later(1000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request, { number: 9, state: 'MERGED', url: null });

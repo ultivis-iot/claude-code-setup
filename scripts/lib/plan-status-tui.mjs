@@ -197,7 +197,7 @@ export function segments(steps, width, { color = false } = {}) {
   return [...head, ...parts];
 }
 // Task 이름 뒤에 '#이슈 PR #N' 을 짧게 붙인다(이슈 URL·pull_request 가 없으면 생략)
-const taskName = (t) => { const issue = /\/(\d+)\/?$/.exec(t.task?.issue_url || ''); const pr = t.pull_request?.number; return t.key.split('/').slice(1).join('/') + (issue || pr ? '  ' + [issue ? '#' + issue[1] : '', pr ? 'PR #' + pr : ''].filter(Boolean).join(' ') : ''); };
+const taskName = (t) => { const issue = /\/issues\/(\d+)\/?$/.exec(t.task?.issue_url || ''); const pr = t.pull_request?.number; return t.key.split('/').slice(1).join('/') + (issue || pr ? '  ' + [issue ? '#' + issue[1] : '', pr ? 'PR #' + pr : ''].filter(Boolean).join(' ') : ''); };
 function current(steps, label = (s) => s.id + ' ' + s.title) {
   const active = steps.filter((s) => ACTIVE.includes(s.state));
   if (active.length) return label(active[0]) + (active.length > 1 ? ' 외 ' + (active.length - 1) : '');
