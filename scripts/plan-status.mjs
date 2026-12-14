@@ -25,6 +25,8 @@ Step 상태 (에이전트용)
   list [--json]                            모든 Task 한 줄 요약
   show [--json]                            현재 Task 의 트리·주의 필요 항목
   tui [--once]                             모든 Task 를 트리로 보는 TUI (--once: 한 화면만 출력)
+  prune [--days 30] [--include-stopped] [--yes]
+                                           끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
 공통: --store 경로(중앙 저장소 재정의, 또는 PLAN_STATUS_STORE)
 `;
 
@@ -34,7 +36,7 @@ function parse(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'approve', 'help', 'once'].includes(key)) options[key] = true;
+      if (['json', 'approve', 'help', 'once', 'yes', 'include-stopped'].includes(key)) options[key] = true;
       else options[key] = argv[++i];
     } else positional.push(a);
   }
@@ -64,6 +66,8 @@ function resolveDir(options) {
   if (options.dir) return options.dir;
   const dir = path.join(process.cwd(), 'tmp', 'plan-status');
   if (!fs.existsSync(dir)) throw new ps.PlanStatusError(dir + ' 이(가) 없습니다. 작업 worktree 루트에서 실행하거나 먼저 plan-status link 를 실행하세요');
+  // 저장소에 커밋된, 다른 곳을 가리키는 링크를 따라 쓰지 않는다
+  if (!ps.isInsideStore(dir)) throw new ps.PlanStatusError(dir + ' 이(가) 중앙 저장소(' + ps.storeRoot() + ')를 가리키지 않습니다. plan-status link 로 다시 연결하거나 --dir 로 지정하세요');
   return dir;
 }
 
@@ -129,6 +133,14 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         io.out(options.json ? JSON.stringify(info, null, 2) : renderShow(info)); return 0;
       }
       case 'tui': { runTui({ once: !!options.once }); return 0; }
+      case 'prune': {
+        const days = options.days === undefined ? 30 : Number(options.days);
+        const picked = ps.prune(ps.storeRoot(), { days, includeStopped: !!options['include-stopped'], apply: !!options.yes });
+        if (!picked.length) { io.out('정리할 기록이 없습니다 (' + days + '일 기준)'); return 0; }
+        for (const p of picked) io.out(ps.clean((options.yes ? '삭제: ' : '대상: ') + p.lifecycle + '  ' + p.key + '  마지막 활동 ' + (p.last_activity || '-')));
+        if (!options.yes) io.out('지우려면 --yes 를 붙여 다시 실행하세요');
+        return 0;
+      }
       case 'list': {
         const tasks = ps.listTasks();
         if (options.json) { io.out(JSON.stringify(tasks, null, 2)); return 0; }

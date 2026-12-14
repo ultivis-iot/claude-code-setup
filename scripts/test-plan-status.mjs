@@ -214,8 +214,21 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     const evil = spawnSync(process.execPath, [cli, 'touch'], { cwd: evilRepo, input: JSON.stringify({ cwd: evilRepo }), encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
     assert.equal(evil.status, 0, evil.stderr);
     assert.deepEqual(readdirSync(victim), [], '중앙 저장소 밖에는 쓰지 않는다');
+    // 명시 명령도 중앙 저장소 밖을 가리키는 링크를 따라 쓰지 않는다
+    writeFileSync(path.join(temporary, 'p.json'), JSON.stringify(base));
+    const evilInit = spawnSync(process.execPath, [cli, 'init', '--file', path.join(temporary, 'p.json')], { cwd: evilRepo, encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+    assert.equal(evilInit.status, 1);
+    assert.match(evilInit.stderr, /중앙 저장소/);
+    assert.deepEqual(readdirSync(victim), []);
+    // link 는 tmp 자체가 심볼릭 링크면 거부한다
+    const evilWt = path.join(temporary, 'repo-wt-evil');
+    git(repo, 'worktree', 'add', '-q', '-b', 'evil', evilWt);
+    symlinkSync(victim, path.join(evilWt, 'tmp'));
+    raises(() => ps.link(evilWt, { store }), /심볼릭 링크/);
+    assert.deepEqual(readdirSync(victim), []);
+    git(repo, 'worktree', 'remove', '--force', evilWt);
     // CLI: activity 명령
-    const activityRun = spawnSync(process.execPath, [cli, 'activity', 'hook'], { cwd: wt, encoding: 'utf8' });
+    const activityRun = spawnSync(process.execPath, [cli, 'activity', 'hook'], { cwd: wt, encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
     assert.equal(activityRun.status, 0, activityRun.stderr);
     assert.equal(meta().activity_source, 'hook');
     rmSync(path.join(wt, 'src'), { recursive: true });
@@ -353,6 +366,30 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const planSchema = load('plan.schema.json'); const statusSchema = load('plan-status.schema.json');
   for (const p of ps.loadPlans(dir)) check(p, planSchema, 'plan.r' + p.revision, planSchema.$defs);
   for (const s of ps.readStatuses(dir)) check(s, statusSchema, 'status', statusSchema.$defs);
+}
+
+// 정리: 끝난 Task 중 오래된 것만, --yes 일 때만 지운다
+{
+  const store = path.join(temporary, 'prune-store');
+  const done = path.join(store, 'r/old-done'); const active = path.join(store, 'r/active'); const fresh2 = path.join(store, 'r/new-done');
+  const one = { intent: 'x', steps: [{ id: 'a', title: 'A' }] };
+  for (const d of [done, active, fresh2]) ps.initPlan(d, one, at(0));
+  ps.transition(done, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) }); ps.transition(done, { stepId: 'a', to: 'DONE', now: at(1) });
+  ps.transition(active, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) });
+  const later = new Date(at(0).getTime() + 40 * 86400000);
+  ps.transition(fresh2, { stepId: 'a', to: 'IN_PROGRESS', now: later }); ps.transition(fresh2, { stepId: 'a', to: 'DONE', now: later });
+  const dry = ps.prune(store, { days: 30, now: later });
+  assert.deepEqual(dry.map((p) => p.key), ['r/old-done']);
+  assert.ok(existsSync(done), '--yes 없이는 지우지 않는다');
+  raises(() => ps.prune(store, { days: -1 }), /--days/);
+  ps.prune(store, { days: 30, apply: true, now: later });
+  assert.equal(existsSync(done), false);
+  assert.ok(existsSync(active) && existsSync(fresh2), '진행 중이거나 최근에 끝난 Task 는 남긴다');
+  const out = spawnSync(process.execPath, [cli, 'prune', '--days', '0'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /대상: 종료 {2}r\/new-done/);
+  assert.match(out.stdout, /--yes/);
+  assert.ok(existsSync(fresh2));
 }
 
 rmSync(temporary, { recursive: true, force: true });

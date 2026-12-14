@@ -7,7 +7,8 @@
 - 실제 파일: `~/.local/share/plan-status/<저장소>/<worktree>/` (`PLAN_STATUS_STORE` 또는 `XDG_DATA_HOME` 으로 변경)
 - worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다. 직접 만들 때는 `plan-status link`.
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
-- 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이면 거부하고, 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없으면 아무것도 만들지 않고 멈춘다.
+- 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이거나 `tmp` 가 심볼릭 링크면 거부한다. 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없거나 중앙 저장소 밖을 가리키면 아무것도 쓰지 않고 멈춘다.
+- 기록은 자동으로 지우지 않는다. `prune` 이 `종료` Task 중 마지막 활동이 `--days`(기본 30)일보다 오래된 것을 보여주고, `--yes` 일 때만 지운다. `--include-stopped` 는 `중단` Task 도 대상에 넣는다.
 
 | 파일 | 내용 | 스키마 |
 |---|---|---|
@@ -46,6 +47,7 @@ plan-status revise --file plan.json --reason 사유 [--approve]
 plan-status approve 3 | reject 3
 plan-status touch                                 # 활동 시각 갱신(Hook 용)
 plan-status show [--json] | list [--json] | tui [--once]
+plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 정리(--yes 없으면 목록만)
 ```
 
 기본 대상은 현재 디렉터리의 `tmp/plan-status` 이고 `--dir` 로 바꾼다. 에이전트는 JSON 을 직접 고치지 않고 이 명령만 쓴다(스키마 검증·허용된 전이·원자적 쓰기).
@@ -92,3 +94,9 @@ plan-status show [--json] | list [--json] | tui [--once]
 ## TUI
 
 `plan-status tui` 는 모든 Task 를 `Task → Sub-agent → Step` 트리로 보여주고 1초마다 다시 읽는다. ↑↓(j/k) 이동, →/Enter 펼침, ← 접기·부모로, `a` 주의 항목만, `r` 즉시 새로고침, `q` 종료. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
+
+## 제한 사항
+
+- 저장 키는 `<메인 체크아웃 폴더 이름>/<worktree 폴더 이름>` 이다. 폴더 이름이 같은 서로 다른 저장소에서 같은 이름의 worktree 를 만들면 같은 기록 디렉터리를 함께 쓴다.
+- Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있어야 쓸 수 있다.
+- `files` 활동 기준은 파일을 읽기만 하는 단계를 활동으로 보지 못한다.

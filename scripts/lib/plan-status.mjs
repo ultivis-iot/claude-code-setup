@@ -126,6 +126,8 @@ export function link(worktree, { store = storeRoot() } = {}) {
   const previousMeta = readJson(metaFile) || {};
   atomicWrite(metaFile, { ...previousMeta, schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: previousMeta.created_at || new Date().toISOString() });
   const linkPath = path.join(worktree, 'tmp', 'plan-status');
+  // tmp 자체가 심볼릭 링크(저장소에 커밋된 것일 수 있음)면 그 대상 아래에 쓰지 않는다
+  try { if (fs.lstatSync(path.dirname(linkPath)).isSymbolicLink()) fail(path.dirname(linkPath) + ' 이(가) 심볼릭 링크라 연결하지 않았습니다'); } catch (error) { if (error instanceof PlanStatusError) throw error; }
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
   let existing = null;
   try { existing = fs.lstatSync(linkPath); } catch { /* 없음 */ }
@@ -354,6 +356,24 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const attention = steps.flatMap((s) => s.flags.map((flag) => ({ step: s.id, flag }))).sort((a, b) => rank[a.flag] - rank[b.flag]);
   const plans = loadPlans(dir);
   return { revision: plan.revision, revisions: plans.length, pending_revisions: plans.filter((p) => p.approval === 'proposed').map((p) => p.revision), intent: plan.intent, task: plan.task, progress: { done, total: steps.length, percent: Math.round((done / steps.length) * 100) }, agents: Object.values(byAgent), steps, superseded: [...supersededIds(dir, plan)], attention, last_activity: activity, activity_source: source };
+}
+
+// ---- 정리 ----
+// 끝난(또는 worktree 가 지워진 채 멈춘) Task 기록 중 마지막 활동이 days 일보다 오래된 것을 고른다. apply 일 때만 지운다.
+export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date() } = {}) {
+  if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
+  const picked = listTasks(store, { now }).filter((t) => {
+    if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
+    const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
+    return last && (now - new Date(last)) / 86400000 > days;
+  });
+  if (apply) for (const t of picked) {
+    if (!isInsideStore(t.dir, store)) fail(t.dir + ' 이(가) 중앙 저장소 밖이라 지우지 않았습니다');
+    fs.rmSync(t.dir, { recursive: true, force: true });
+    const parent = path.dirname(t.dir);
+    try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch { /* 이미 없음 */ }
+  }
+  return picked.map((t) => ({ key: t.key, lifecycle: t.lifecycle, last_activity: t.last_activity, dir: t.dir }));
 }
 
 // ---- 목록 ----
