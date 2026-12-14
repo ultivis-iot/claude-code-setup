@@ -59,7 +59,7 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
 }
 
 // PR 조회 결과를 1분 캐시한다. 캐시 파일은 중앙 저장소 안일 때만 쓰고, 읽기·쓰기 실패는 무시한다.
-// 조회하지 못하면(undefined·예외) 캐시를 바꾸지 않고 마지막으로 확인한 결과를 쓴다. 확인한 적도 없으면 known: false 다.
+// 조회하지 못하면(undefined·예외·쓸 수 없는 응답) 실패를 failed_at 으로 1분 기억하고 마지막으로 확인한 결과를 쓴다. 확인한 적도 없으면 known: false 다.
 export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) {
   const file = path.join(dir, 'pr-cache.json');
   const cached = readJson(file);
