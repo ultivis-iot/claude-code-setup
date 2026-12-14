@@ -556,7 +556,7 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
 
 // ---- 목록 ----
 // PR 조회는 목록 한 번에 PR_LIST_BUDGET_MS 안에서만 새로 시작한다(options.deadline 으로 바꿀 수 있음). 넘으면 남은 Task 는 캐시를 쓴다.
-// options.maxPrLookups 를 주면 새 PR 조회를 그 건수까지만 시작한다(TUI 는 1건). 조회는 PR 을 가장 오래전에 확인한(또는 확인한 적 없는) 기록부터
+// options.maxPrLookups 를 주면 새 PR 조회를 그 건수까지만 시작한다(0 이면 캐시만). options.prBudget({ left: n })을 직접 주면 여러 목록이 한도를 함께 쓴다(TUI 갱신 주기). 조회는 PR 을 가장 오래전에 확인한(또는 확인한 적 없는) 기록부터
 // 해서 예산이 기록 사이에 고르게 돈다. 출력 순서는 디렉터리 순서 그대로다.
 export function listTasks(store = storeRoot(), options = {}) {
   const { maxPrLookups, ...rest } = options;

@@ -67,7 +67,8 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
 
 // PR 조회 결과를 1분 캐시한다. 캐시 파일은 중앙 저장소 안일 때만 쓰고, 읽기·쓰기 실패는 무시한다.
 // 조회하지 못하면(undefined·예외·쓸 수 없는 응답) 실패를 failed_at 으로 1분 기억하고 마지막으로 확인한 결과를 쓴다. 확인한 적도 없으면 known: false 다.
-// 조회를 실행하지 않았으면(PR_SKIPPED, deadline 을 넘김, budget 소진, confirm 이 false) 실패로 기억하지 않는다. deadline 은 실제 시계(Date.now()) 기준이다.
+// 조회를 실행하지 않았으면(조회 위치 없음, PR_SKIPPED, deadline 을 넘김, budget 소진, confirm 이 false) 실패로 기억하지 않는다.
+// budget 은 gh 를 실제로 부를 때만 줄인다(조회 위치 없음·confirm 실패·PR_SKIPPED 는 차감하지 않음). deadline 은 실제 시계(Date.now()) 기준이다.
 // fresh: 이번에 조회에 성공했거나 만료 전 성공 캐시를 쓴 결과(prune 이 삭제 판단에 쓴다). skipped: 조회 차례가 오지 않아 생략했다(deadline·budget).
 const PR_STATES = ['OPEN', 'CLOSED', 'MERGED'];
 // 캐시에 둘 수 있는 PR: 양의 정수 번호, 알려진 상태, 유효한 생성 시각 문자열
@@ -90,9 +91,11 @@ function withCacheLock(file, fn) {
     try { fs.closeSync(fs.openSync(lock, 'wx')); break; }
     catch (error) {
       if (error.code !== 'EEXIST') return null;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lock); continue; } } catch { continue; /* 방금 풀림 */ }
+      // 확인·삭제가 실패해도(방금 풀림, 디렉터리·끊어진 링크라 지울 수 없음, 권한 없음) 아래 시간 검사와 대기를 거쳐 0.5초 상한을 지킨다
+      let removed = false;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lock); removed = true; } } catch { /* 시간 검사로 넘어간다 */ }
       if (Date.now() > until) return null;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      if (!removed) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
   try { return fn(); } finally { try { fs.unlinkSync(lock); } catch { /* 이미 없음 */ } }
@@ -131,6 +134,8 @@ function cachedPullRequest(dir, { cwd, confirm, branch, now, store, pullRequest,
   // 조회 실패도 브랜치·조회 위치별로 1분 기억해 gh 가 계속 실패해도(remote 없음·인증 만료) TUI 갱신마다 다시 부르지 않는다
   const failedAge = cached && cached.branch === branch && cached.failed_cwd === cwd && validDate(cached.failed_at) ? now - new Date(cached.failed_at) : NaN;
   if (failedAge >= 0 && failedAge < PR_CACHE_MS) return lastOf(last);
+  // 조회할 곳(worktree·메인 체크아웃)이 없으면 gh 를 부르지 않고 마지막으로 확인한 결과만 쓴다(조회 한도도 쓰지 않는다)
+  if (!cwd) return lastOf(last);
   // 목록 한 번의 조회 시간 상한·조회 건수를 넘겼으면 조회하지 않는다(실패로 기억하지 않음)
   if (typeof deadline === 'number' && Date.now() >= deadline) return lastOf(last, { skipped: true });
   if (budget && budget.left <= 0) return lastOf(last, { skipped: true });
@@ -139,7 +144,7 @@ function cachedPullRequest(dir, { cwd, confirm, branch, now, store, pullRequest,
   if (budget) budget.left--;
   let pr;
   try { pr = pullRequest(cwd, branch); } catch { pr = undefined; }
-  if (pr === PR_SKIPPED) return lastOf(last);
+  if (pr === PR_SKIPPED) { if (budget) budget.left++; return lastOf(last); } // gh 를 실행하지 않았으면 한도를 돌려준다
   // 쓸 수 없는 응답(번호·상태·생성 시각이 잘못됨)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
   if (pr !== null && pr !== undefined && !usablePullRequest(pr)) pr = undefined;
   const inside = ps.isInsideStore(dir, store);
@@ -174,7 +179,7 @@ export function nativePullRequest(dir, meta, { now = new Date(), store = ps.stor
   const branch = text(meta.branch);
   if (!branch) return null;
   const { cwd, confirm } = lookupDir(meta.worktree_path, meta.repo_path);
-  return pullRequestRef(cachedPullRequest(dir, { cwd, confirm, branch, now, store, deadline, budget: prBudget, pullRequest: cwd ? pullRequest : () => PR_SKIPPED }).pr);
+  return pullRequestRef(cachedPullRequest(dir, { cwd, confirm, branch, now, store, deadline, budget: prBudget, pullRequest }).pr);
 }
 
 // 경로의 Git 공용 디렉터리(실제 경로). 같은 프로세스에서 5초 동안 기억한다(TUI 1초 갱신). fresh 면 메모를 쓰지 않고 다시 확인해 메모를 갱신한다
@@ -269,7 +274,7 @@ function derive(dir, meta, { now, store, pullRequest, deadline, prBudget }) {
   // 조회할 곳(worktree·메인 체크아웃)이 모두 사라졌으면 gh 는 부르지 않고 마지막으로 확인한 결과만 쓴다
   // worktree 에서 조회하면 gh 조회 직전에 같은 저장소인지 메모 없이 다시 확인한다
   const confirm = alive && repoAlive ? () => sameRepo(worktree, meta.repo_path, true) : null;
-  const lookup = branch ? cachedPullRequest(dir, { cwd, confirm, branch, now, store, deadline, budget: prBudget, pullRequest: cwd ? pullRequest : () => PR_SKIPPED }) : { pr: null, known: true, fresh: true };
+  const lookup = branch ? cachedPullRequest(dir, { cwd, confirm, branch, now, store, deadline, budget: prBudget, pullRequest }) : { pr: null, known: true, fresh: true };
   const pr = lookup.pr;
   const prAt = pr ? new Date(pr.createdAt) : null;
   // 병합 시각은 유효하고 PR 생성 이후일 때만 쓴다(리뷰 종료와 마지막 활동이 같은 값을 쓴다)

@@ -1548,6 +1548,73 @@ if (process.platform !== 'win32') {
     assert.equal(afterNull.pr.number, 41); assert.ok(afterNull.failed_at);
   }
 
+  // 3라운드 리뷰: 조회 위치가 없는 Task 는 조회 한도를 쓰지 않고, gh 를 실행하지 않은 조회(PR_SKIPPED)는 한도를 돌려준다
+  {
+    const base2 = later(2000000);
+    const impDir = path.join(store, key);
+    const noLocDir = path.join(store, 'pr-repo', 'pr-noloc-wt');
+    ps.initPlan(noLocDir, { intent: '조회 위치 없음', steps: [{ id: 'a', title: 'a' }] }, nowT);
+    writeFileSync(path.join(noLocDir, 'meta.json'), JSON.stringify({ schema_version: 1, branch: '23-noloc', worktree_path: path.join(temporary, 'pr-gone-wt'), repo_path: path.join(temporary, 'pr-gone-repo') }));
+    try {
+      writeFileSync(path.join(impDir, 'pr-cache.json'), JSON.stringify({ branch: '21-imp', at: new Date(base2.getTime() - 120000).toISOString(), pr: null }));
+      writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: '22-native', at: new Date(base2.getTime() - 180000).toISOString(), pr: null }));
+      const branches = [];
+      ps.listTasks(store, { now: base2, pullRequest: (_c, b) => { branches.push(b); return prInfo(); }, maxPrLookups: 1 });
+      assert.deepEqual(branches, ['22-native'], '캐시 없는 조회 위치 없음 Task 가 먼저 정렬돼도 한도는 실제 조회에 쓴다');
+      const base3 = later(2500000);
+      branches.length = 0;
+      ps.listTasks(store, { now: base3, pullRequest: (_c, b) => { branches.push(b); return b === '21-imp' ? imp.PR_SKIPPED : prInfo(); }, maxPrLookups: 1 });
+      assert.deepEqual(branches, ['21-imp', '22-native'], 'gh 를 실행하지 않은 조회는 한도를 돌려준다');
+    } finally { rmSync(noLocDir, { recursive: true, force: true }); }
+  }
+  // 3라운드 리뷰: 잠금을 확인·삭제할 수 없어도(디렉터리, 끊어진 링크) 0.5초 상한 안에 쓰지 않고 돌아온다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    const lock = cacheFile + '.lock';
+    const old = new Date(Date.now() - 10000);
+    const cases = [['디렉터리', () => { mkdirSync(lock); utimesSync(lock, old, old); }]];
+    if (process.platform !== 'win32') cases.push(['끊어진 링크', () => symlinkSync(path.join(temporary, 'pr-no-such-lock-target'), lock)]);
+    let at = 3000000;
+    for (const [name, makeLock] of cases) {
+      writeFileSync(cacheFile, JSON.stringify({ branch: '22-native', at: later(at - 120000).toISOString(), pr: null }));
+      const before = readFileSync(cacheFile, 'utf8');
+      makeLock();
+      try {
+        const started = Date.now();
+        ps.analyze(nativeDir, { now: later(at), store, pullRequest: () => undefined });
+        assert.ok(Date.now() - started < 2000, name + ': 잠금 대기 상한을 지킨다');
+        assert.equal(readFileSync(cacheFile, 'utf8'), before, name + ': 잠금을 얻지 못하면 쓰지 않는다');
+      } finally { rmSync(lock, { recursive: true, force: true }); }
+      at += 100000;
+    }
+  }
+  // 3라운드 리뷰: --once·파이프 출력은 1건 제한 없이 조회하고, 대화형 TUI 는 갱신 주기마다 키 처리·다시 그리기를 합쳐 1건만 조회한다
+  {
+    const tuiMod = await import('./lib/plan-status-tui.mjs');
+    const impDir = path.join(store, key);
+    const clear = () => { rmSync(path.join(impDir, 'pr-cache.json'), { force: true }); rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true }); };
+    let calls = 0;
+    const counting = () => { calls++; return prInfo(); };
+    const listWith = (now) => (options) => ps.listTasks(store, { ...options, now, pullRequest: counting });
+    const out = [];
+    const pipeOut = { isTTY: false, columns: 120, rows: 30, write: (s) => out.push(s) };
+    clear();
+    tuiMod.runTui({ once: true, stdin: { isTTY: false }, stdout: pipeOut, listTasks: listWith(later(4000000)) });
+    assert.equal(calls, 2, '--once 는 캐시가 빈 Task 를 모두 조회한다');
+    clear(); calls = 0;
+    const handlers = {};
+    const ttyIn = { isTTY: true, setRawMode() {}, resume() {}, pause() {}, setEncoding() {}, on: (e, f) => { handlers[e] = f; }, removeListener() {} };
+    const ttyOut = { isTTY: true, columns: 120, rows: 30, write() {}, on() {}, removeListener() {} };
+    tuiMod.runTui({ stdin: ttyIn, stdout: ttyOut, listTasks: listWith(later(5000000)) });
+    try {
+      assert.equal(calls, 1, '첫 화면은 1건만 조회한다');
+      handlers.data('\x1b[B\x1b[B\x1b[A\x1b[B');
+      assert.equal(calls, 1, '같은 갱신 주기의 키 처리·다시 그리기는 새로 조회하지 않는다');
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      assert.equal(calls, 2, '다음 갱신 주기에서 남은 Task 를 조회한다');
+    } finally { handlers.data('q'); }
+  }
+
   // TUI 의 Task 플랜 화면
   {
     const tuiMod = await import('./lib/plan-status-tui.mjs');

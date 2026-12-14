@@ -565,13 +565,16 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
 }
 
 // ---- 실행 ----
-// TUI 의 목록 계산은 새 PR 조회(gh)를 한 번에 1건만 시작한다. 키 입력이 gh 한 건(최대 5초) 넘게 멈추지 않게 하고, 나머지는 다음 갱신에서 이어 조회한다
-const TUI_LIST = { maxPrLookups: 1 };
-export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout } = {}) {
+// 대화형 TUI 는 1초 갱신 주기마다 새 PR 조회(gh)를 1건만 시작한다. 그 주기 안의 다시 그리기(갱신·키 입력·크기 변경)가 이 한도를 함께 쓰고,
+// 키 처리용 목록은 새 조회 없이 캐시만 쓴다. 그래서 키 입력이 멈추는 시간은 gh 한 건(최대 5초)이고, 나머지는 다음 주기에서 이어 조회한다.
+// --once·파이프 출력은 한 번만 그리므로 CLI list 와 같은 예산(목록 한 번에 10초)을 쓴다. listTasks 는 테스트용 교체 지점이다.
+const TUI_PR_LOOKUPS_PER_TICK = 1;
+export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, listTasks = (options) => ps.listTasks(undefined, options) } = {}) {
   const state = initState();
-  const frame = () => render(ps.listTasks(undefined, TUI_LIST), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
-  if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame().join('\n') + '\n'); return; }
-  const draw = () => stdout.write('\x1b[H' + frame().join('\x1b[K\n') + '\x1b[K');
+  const frame = (options) => render(listTasks(options), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
+  if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame({}).join('\n') + '\n'); return; }
+  const tick = { left: TUI_PR_LOOKUPS_PER_TICK };
+  const draw = () => stdout.write('\x1b[H' + frame({ prBudget: tick }).join('\x1b[K\n') + '\x1b[K');
   let timer = null; let finished = false;
   // 종료와 오류 경로가 함께 쓰는 정리: 타이머·리스너를 풀고 raw 모드·커서·대체 화면을 되돌린다
   const finish = () => {
@@ -594,7 +597,7 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
   const onData = guard((chunk) => {
     for (const key of parseKeys(chunk)) {
       if (key === 'r') continue;
-      const tasks = ps.listTasks(undefined, TUI_LIST);
+      const tasks = listTasks({ maxPrLookups: 0 });
       const result = handleKey(state, key, buildRows(tasks, state), tasks);
       if (result.quit) { finish(); return; }
     }
@@ -603,7 +606,7 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
   stdout.write('\x1b[?1049h\x1b[?25l');
   stdin.setRawMode(true); stdin.resume(); stdin.setEncoding('utf8');
   guard(draw, true)();
-  timer = setInterval(guard(draw), 1000);
+  timer = setInterval(guard(() => { tick.left = TUI_PR_LOOKUPS_PER_TICK; draw(); }), 1000);
   stdout.on('resize', onResize);
   stdin.on('data', onData);
 }
