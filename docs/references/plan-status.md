@@ -1,0 +1,73 @@
+# Plan 진행 상태 (plan-status)
+
+에이전트가 승인된 Plan 의 Step 목록을 JSON 으로 두고, 각 Step 을 시작·완료·막힘으로 갱신하며 진행한다. 에이전트는 다음 Step 을 파일에서 읽고, 사람은 `plan-status list`·`show`·`tui` 로 진행 상황을 본다. 외부 서비스(Notion·GitHub)에는 쓰지 않는다.
+
+## 저장 위치
+
+- 실제 파일: `~/.local/share/plan-status/<저장소>/<worktree>/` (`PLAN_STATUS_STORE` 또는 `XDG_DATA_HOME` 으로 변경)
+- worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다. 직접 만들 때는 `plan-status link`.
+- worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
+- 메인 체크아웃에는 쓰지 않는다.
+
+| 파일 | 내용 | 스키마 |
+|---|---|---|
+| `plan.rN.json` | Plan 개정본. 덮어쓰지 않고 번호를 늘린다 | `schemas/plan.schema.json` |
+| `status/<agent>.json` | 에이전트별 Step 상태와 이벤트 이력 | `schemas/plan-status.schema.json` |
+| `activity.json` | 마지막 활동 시각(정체 판정용) | - |
+| `meta.json` | 저장소·worktree 경로 | - |
+
+## Plan 입력
+
+```json
+{
+  "intent": "사용자가 원하는 것과 기대 결과물",
+  "task": { "title": "선택", "issue_url": "선택, 읽기 전용 참조 키" },
+  "steps": [
+    { "id": "s1", "title": "기존 코드 분석", "agent": "backend" },
+    { "id": "s2", "title": "엔드포인트 구현", "agent": "backend", "depends_on": ["s1"], "est_minutes": 40, "verify": "단위 테스트" }
+  ]
+}
+```
+
+`id` 는 영문·숫자·`_-`, `depends_on` 은 같은 Plan 안의 id 만, 순환은 거부한다. `agent` 가 없으면 `main`.
+
+## 명령
+
+```text
+plan-status init --file plan.json                 # 개정 1 등록
+plan-status step start s1                         # PENDING → IN_PROGRESS (선행 Step 이 DONE 이어야 함)
+plan-status step done s1 [--note 메모]
+plan-status step fail s1                          # 다시 start 하면 시도 횟수 증가
+plan-status step block s1 --type decision --reason "인증 방식 결정 필요"
+plan-status revise --file plan.json --reason 사유 [--approve]
+plan-status approve 3 | reject 3
+plan-status touch                                 # 활동 시각 갱신(Hook 용)
+plan-status show [--json] | list [--json] | tui [--once]
+```
+
+기본 대상은 현재 디렉터리의 `tmp/plan-status` 이고 `--dir` 로 바꾼다. 에이전트는 JSON 을 직접 고치지 않고 이 명령만 쓴다(스키마 검증·허용된 전이·원자적 쓰기).
+
+허용 전이: `PENDING → IN_PROGRESS|BLOCKED`, `IN_PROGRESS → DONE|BLOCKED|FAILED`, `BLOCKED → IN_PROGRESS`, `FAILED → IN_PROGRESS`. `DONE` 은 끝이다.
+
+## 개정
+
+- `intent` 는 개정할 수 없다. 의도가 바뀌면 새 Plan 이다.
+- 자동 승인: Step id 와 문구가 그대로인 변경(순서·`depends_on`·`est_minutes`·`agent`), 그리고 삭제한 Step 을 새 Step 들이 `replaces` 로 모두 대신하는 분할.
+- 사용자 승인 필요: Step 추가·삭제, 제목·`verify` 변경. 승인 전에는 `proposed` 로 남고 현재 개정이 바뀌지 않는다. 사용자 확인 뒤 `approve`, 또는 확인을 받고 `--approve` 로 바로 적용한다.
+- 현재 Task 범위를 넘는 작업은 Step 으로 추가하지 않고 carryover 로 기록한다.
+- 삭제된 Step 은 `superseded` 로 진행률에서 빠지고, 그 id 는 다시 쓸 수 없다.
+
+## 주의 필요 판정
+
+| 표시 | 조건 |
+|---|---|
+| 판단 필요 | `BLOCKED` + `--type decision` |
+| 정체 | `IN_PROGRESS` 인데 마지막 활동(Step 갱신 또는 `touch`)이 10분 넘게 없음 |
+| 실패 / 막힘 | `FAILED` / 그 밖의 `BLOCKED` |
+| 장시간 | `IN_PROGRESS` 경과가 `est_minutes`(없으면 30분)를 넘음 |
+
+정체 판정을 도구 호출 단위로 하려면 Claude Code `PostToolUse` hook 에 `node ~/.claude/scripts/plan-status.mjs touch` 를 추가한다(`tmp/plan-status` 가 없는 디렉터리에서는 아무것도 하지 않는다). 설치기는 이 hook 을 아직 넣지 않는다.
+
+## TUI
+
+`plan-status tui` 는 모든 Task 를 `Task → Sub-agent → Step` 트리로 보여주고 1초마다 다시 읽는다. ↑↓(j/k) 이동, →/Enter 펼침, ← 접기·부모로, `a` 주의 항목만, `q` 종료. 끝난 Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.

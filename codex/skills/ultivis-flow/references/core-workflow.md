@@ -61,6 +61,15 @@ Plan 승인 완료.
 - 발행 없이 바로 구현
 ```
 
+## Plan 진행 상태 기록 (선택)
+
+`plan-status` CLI 가 설치돼 있으면 Build 를 시작할 때 승인된 Plan 의 Step 을 `tmp/plan-status` 에 등록하고, Step 마다 상태를 갱신하며 진행한다. 형식·명령·개정 규칙은 같은 설치 루트의 `docs/references/plan-status.md` 를 따른다.
+
+- `tmp/current-plan.md` 는 그대로 저장하고, 같은 Plan 의 Step 을 JSON 으로 옮겨 `plan-status init` 으로 등록한다. `intent` 는 Plan 의 `의도` 와 같아야 한다.
+- Step 을 시작·끝낼 때 `plan-status step start|done`, 사용자 판단이 필요하면 `step block --type decision` 으로 남기고 질문한다.
+- Step 추가·삭제는 사용자 확인 뒤에만 개정을 승인한다. 범위를 넘는 작업은 carryover 로 기록한다.
+- 서브에이전트에 Step 을 맡길 때 `--agent <이름>` 과 맡긴 Step id 를 프롬프트에 넣는다.
+
 ## Task 생성 제한
 
 - 작업 중 새 Notion Task, GitHub Issue, 하위 Task를 임의로 만들지 않는다. `ult-task-create`는 사용자가 명시적으로 "Task를 추가/생성하라"고 승인한 경우에만 실행한다.

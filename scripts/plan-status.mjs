@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+// plan-status: Plan/Step 진행 상태 기록·조회 CLI. 사용법은 --help.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as ps from './lib/plan-status.mjs';
+import { runTui } from './lib/plan-status-tui.mjs';
+
+const HELP = `plan-status <명령> [옵션]
+
+저장 위치 (기본: 현재 디렉터리의 tmp/plan-status, --dir 로 지정 가능)
+  link [--worktree 경로]                   중앙 저장소를 만들고 <worktree>/tmp/plan-status 심볼릭 링크 생성
+Plan
+  init --file plan.json                    Plan 등록(개정 1). intent·steps 필수
+  revise --file plan.json --reason 사유 [--approve]
+                                           개정본 추가. Step 추가·삭제·문구 변경은 사용자 승인 필요(--approve)
+  approve <개정번호> / reject <개정번호>   승인 대기 개정 처리
+Step 상태 (에이전트용)
+  step start|done|fail <id> [--note 메모] [--agent 이름]
+  step block <id> --type decision|dependency|external|error --reason 사유
+  touch                                    활동 시각 갱신(Hook 용, 출력 없음)
+조회
+  list [--json]                            모든 Task 한 줄 요약
+  show [--json]                            현재 Task 의 트리·주의 필요 항목
+  tui [--once]                             모든 Task 를 트리로 보는 TUI (--once: 한 화면만 출력)
+공통: --store 경로(중앙 저장소 재정의, 또는 PLAN_STATUS_STORE)
+`;
+
+function parse(argv) {
+  const positional = []; const options = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      if (['json', 'approve', 'help', 'once'].includes(key)) options[key] = true;
+      else options[key] = argv[++i];
+    } else positional.push(a);
+  }
+  return { positional, options };
+}
+const readInput = (file) => { if (!file) throw new ps.PlanStatusError('--file 이 필요합니다'); try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new ps.PlanStatusError(file + ' 을(를) 읽을 수 없습니다: ' + e.message); } };
+const SYMBOL = ps.STATE_SYMBOL;
+const FLAG_LABEL = ps.FLAG_LABEL;
+
+export function renderShow(info, title = '') {
+  const lines = [];
+  lines.push((title ? title + '  ' : '') + 'r' + info.revision + (info.pending_revisions.length ? ' (승인 대기 r' + info.pending_revisions.join(', r') + ')' : '') + '  ' + info.progress.done + '/' + info.progress.total + ' (' + info.progress.percent + '%)');
+  for (const agent of info.agents) {
+    lines.push('└ ' + agent.agent + '  ' + agent.done + '/' + agent.total);
+    for (const s of info.steps.filter((x) => x.agent === agent.agent)) {
+      const extra = [];
+      if (s.elapsed_minutes !== null) extra.push(s.elapsed_minutes + '분');
+      if (s.attempts) extra.push('시도 ' + s.attempts);
+      for (const f of s.flags) extra.push(FLAG_LABEL[f]);
+      lines.push('   ' + SYMBOL[s.state] + ' ' + s.id + ' ' + s.title + (extra.length ? '  [' + extra.join(', ') + ']' : ''));
+      if (s.blocker) lines.push('       ' + s.blocker.type + ': ' + s.blocker.reason);
+    }
+  }
+  if (info.superseded.length) lines.push('폐기된 Step: ' + info.superseded.join(', '));
+  return lines.join('\n');
+}
+
+function resolveDir(options) {
+  const dir = options.dir || path.join(process.cwd(), 'tmp', 'plan-status');
+  return dir;
+}
+
+export function main(argv, io = { out: (s) => console.log(s), err: (s) => console.error(s) }) {
+  const { positional, options } = parse(argv);
+  if (options.store) process.env.PLAN_STATUS_STORE = options.store;
+  const [command, sub, third] = positional;
+  if (!command || options.help || command === 'help') { io.out(HELP); return 0; }
+  try {
+    switch (command) {
+      case 'link': { const r = ps.link(options.worktree || process.cwd()); io.out((r.created ? '연결: ' : '이미 연결됨: ') + r.linkPath + ' → ' + r.dir); return 0; }
+      case 'init': { const p = ps.initPlan(resolveDir(options), readInput(options.file)); io.out('Plan 등록: r' + p.revision + ' (' + p.steps.length + ' Step)'); return 0; }
+      case 'revise': {
+        const { plan, change } = ps.revisePlan(resolveDir(options), readInput(options.file), { reason: options.reason, approved: !!options.approve });
+        if (plan.approval === 'approved') io.out('개정 r' + plan.revision + ' 적용 (' + (plan.revision_info.approved_by === 'auto' ? '자동 승인' : '사용자 승인') + ')');
+        else { io.out('개정 r' + plan.revision + ' 승인 대기. 사유:\n- ' + change.reasons.join('\n- ') + '\n사용자 확인 후: plan-status approve ' + plan.revision); }
+        return 0;
+      }
+      case 'approve': { const p = ps.approveRevision(resolveDir(options), Number(sub)); io.out('개정 r' + p.revision + ' 승인'); return 0; }
+      case 'reject': { const p = ps.rejectRevision(resolveDir(options), Number(sub)); io.out('개정 r' + p.revision + ' 거부'); return 0; }
+      case 'step': {
+        const to = { start: 'IN_PROGRESS', done: 'DONE', fail: 'FAILED', block: 'BLOCKED' }[sub];
+        if (!to || !third) throw new ps.PlanStatusError('사용법: step start|done|fail|block <id>');
+        ps.transition(resolveDir(options), { stepId: third, to, agent: options.agent, type: options.type, reason: options.reason, note: options.note });
+        io.out(third + ' → ' + to); return 0;
+      }
+      case 'touch': { if (fs.existsSync(resolveDir(options))) ps.touch(resolveDir(options)); return 0; }
+      case 'show': {
+        const info = ps.analyze(resolveDir(options));
+        if (!info) throw new ps.PlanStatusError('Plan 이 없습니다');
+        io.out(options.json ? JSON.stringify(info, null, 2) : renderShow(info)); return 0;
+      }
+      case 'tui': { runTui({ once: !!options.once }); return 0; }
+      case 'list': {
+        const tasks = ps.listTasks();
+        if (options.json) { io.out(JSON.stringify(tasks, null, 2)); return 0; }
+        if (!tasks.length) { io.out('등록된 Plan 이 없습니다'); return 0; }
+        for (const t of tasks) io.out(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : ''));
+        return 0;
+      }
+      default: throw new ps.PlanStatusError('알 수 없는 명령: ' + command + ' (plan-status --help)');
+    }
+  } catch (error) {
+    if (error instanceof ps.PlanStatusError) { io.err('오류: ' + error.message); return 1; }
+    throw error;
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));

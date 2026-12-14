@@ -26,6 +26,12 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Plan 진행 상태 저장소 연결(선택). 설치본에 모듈이 없거나 실패해도 worktree 생성은 막지 않는다.
+const planStatus = await import("./lib/plan-status.mjs").catch(() => null);
+function linkPlanStatus(wt) {
+  try { return planStatus ? planStatus.link(wt).dir : ""; } catch { return ""; }
+}
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 // ---------- util ----------
@@ -200,7 +206,7 @@ cmds["wt-add"] = ({ opt }) => {
     if (base) git(["config", `branch.${branch}.gh-merge-base`, base], wt);
     else base = git(["config", `branch.${branch}.gh-merge-base`], wt).out || defaultBase(main);
     graftRefresh(wt, "worktree-reuse");
-    return out({ worktree: wt, branch, base, reused: true, repo_path: main });
+    return out({ worktree: wt, branch, base, reused: true, repo_path: main, plan_status_dir: linkPlanStatus(wt) });
   }
 
   if (!base) base = defaultBase(main);
@@ -215,7 +221,7 @@ cmds["wt-add"] = ({ opt }) => {
   if (!r.ok) fail("worktree 생성 실패", { detail: r.err });
   git(["config", `branch.${branch}.gh-merge-base`, base], wt);
   graftRefresh(wt, "worktree-create");
-  out({ worktree: wt, branch, base, reused: false, repo_path: main });
+  out({ worktree: wt, branch, base, reused: false, repo_path: main, plan_status_dir: linkPlanStatus(wt) });
 };
 
 // ---- handoff ----

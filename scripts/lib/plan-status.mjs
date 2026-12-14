@@ -1,0 +1,295 @@
+// Plan 진행 상태 규약의 핵심 로직. 외부 의존성 없음(Node 20+).
+// 저장 구조: <store>/<저장소>/<worktree>/{meta.json, plan.rN.json, status/<agent>.json, activity.json}
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+export const STATES = ['PENDING', 'IN_PROGRESS', 'DONE', 'BLOCKED', 'FAILED'];
+export const BLOCK_TYPES = ['decision', 'dependency', 'external', 'error'];
+export const DEFAULT_THRESHOLDS = { stallMinutes: 10, longMinutes: 30 };
+export const STATE_SYMBOL = { PENDING: '·', IN_PROGRESS: '▶', DONE: '✔', BLOCKED: '■', FAILED: '✖' };
+export const FLAG_LABEL = { 'needs-decision': '판단 필요', stalled: '정체', failed: '실패', blocked: '막힘', long: '장시간' };
+const ALLOWED = {
+  PENDING: ['IN_PROGRESS', 'BLOCKED'],
+  IN_PROGRESS: ['DONE', 'BLOCKED', 'FAILED'],
+  BLOCKED: ['IN_PROGRESS'],
+  FAILED: ['IN_PROGRESS'],
+  DONE: [],
+};
+const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export class PlanStatusError extends Error {}
+const fail = (message) => { throw new PlanStatusError(message); };
+
+export function storeRoot(env = process.env) {
+  return env.PLAN_STATUS_STORE || path.join(env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'plan-status');
+}
+
+// ---- 파일 입출력 ----
+function atomicWrite(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n');
+  fs.renameSync(temp, file);
+}
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return null; fail(file + ' 을(를) 읽을 수 없습니다: ' + error.message); }
+}
+
+// ---- 검증 ----
+export function validatePlanInput(input) {
+  const errors = [];
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return ['Plan 은 객체여야 합니다'];
+  if (typeof input.intent !== 'string' || !input.intent.trim()) errors.push('intent(의도) 가 비어 있습니다');
+  if (!Array.isArray(input.steps) || input.steps.length === 0) { errors.push('steps 가 비어 있습니다'); return errors; }
+  const ids = new Set();
+  for (const [index, step] of input.steps.entries()) {
+    const label = 'steps[' + index + ']';
+    if (!step || typeof step !== 'object') { errors.push(label + ' 은(는) 객체여야 합니다'); continue; }
+    if (typeof step.id !== 'string' || !ID_PATTERN.test(step.id)) errors.push(label + '.id 는 영문·숫자·_-만 허용합니다');
+    else if (ids.has(step.id)) errors.push(label + '.id 중복: ' + step.id);
+    else ids.add(step.id);
+    if (typeof step.title !== 'string' || !step.title.trim()) errors.push(label + '.title 이 비어 있습니다');
+    if (step.depends_on !== undefined && !(Array.isArray(step.depends_on) && step.depends_on.every((x) => typeof x === 'string'))) errors.push(label + '.depends_on 은 문자열 배열이어야 합니다');
+    if (step.replaces !== undefined && !(Array.isArray(step.replaces) && step.replaces.every((x) => typeof x === 'string'))) errors.push(label + '.replaces 는 문자열 배열이어야 합니다');
+    if (step.est_minutes !== undefined && !(typeof step.est_minutes === 'number' && step.est_minutes > 0)) errors.push(label + '.est_minutes 는 양수여야 합니다');
+  }
+  for (const step of input.steps) {
+    for (const dep of step?.depends_on || []) if (!ids.has(dep)) errors.push(step.id + ' 의 depends_on 에 없는 Step: ' + dep);
+  }
+  if (!errors.length) {
+    const visiting = new Set(); const done = new Set();
+    const byId = new Map(input.steps.map((s) => [s.id, s]));
+    const visit = (id) => {
+      if (done.has(id)) return false;
+      if (visiting.has(id)) return true;
+      visiting.add(id);
+      for (const dep of byId.get(id).depends_on || []) if (visit(dep)) return true;
+      visiting.delete(id); done.add(id); return false;
+    };
+    for (const id of ids) if (visit(id)) { errors.push('depends_on 순환 참조가 있습니다'); break; }
+  }
+  return errors;
+}
+
+// ---- 저장 위치 연결 ----
+function git(args, cwd) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  return { ok: r.status === 0, out: (r.stdout || '').trim() };
+}
+export function resolveKey(worktree) {
+  const list = git(['worktree', 'list', '--porcelain'], worktree);
+  const main = list.ok ? list.out.split('\n').find((l) => l.startsWith('worktree '))?.slice(9) : null;
+  return { repoPath: main || worktree, key: path.join(path.basename(main || worktree), path.basename(worktree)) };
+}
+export function link(worktree, { store = storeRoot() } = {}) {
+  worktree = fs.realpathSync(worktree);
+  const { repoPath, key } = resolveKey(worktree);
+  const dir = path.join(store, key);
+  fs.mkdirSync(dir, { recursive: true });
+  const metaFile = path.join(dir, 'meta.json');
+  atomicWrite(metaFile, { schema_version: 1, repo_path: repoPath, worktree_path: worktree, created_at: readJson(metaFile)?.created_at || new Date().toISOString() });
+  const linkPath = path.join(worktree, 'tmp', 'plan-status');
+  fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+  let existing = null;
+  try { existing = fs.lstatSync(linkPath); } catch { /* 없음 */ }
+  if (existing) {
+    if (existing.isSymbolicLink() && fs.realpathSync(linkPath) === fs.realpathSync(dir)) return { dir, linkPath, created: false };
+    if (existing.isSymbolicLink()) fs.unlinkSync(linkPath);
+    else if (existing.isDirectory() && fs.readdirSync(linkPath).length === 0) fs.rmdirSync(linkPath);
+    else fail(linkPath + ' 에 이미 다른 내용이 있어 연결하지 않았습니다');
+  }
+  fs.symlinkSync(dir, linkPath, 'dir');
+  return { dir, linkPath, created: true };
+}
+
+// ---- Plan 개정 ----
+export function planFiles(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.map((n) => /^plan\.r(\d+)\.json$/.exec(n)).filter(Boolean).map((m) => ({ revision: Number(m[1]), file: path.join(dir, m[0]) })).sort((a, b) => a.revision - b.revision);
+}
+export function loadPlans(dir) { return planFiles(dir).map((p) => readJson(p.file)); }
+export function currentPlan(dir) {
+  const plans = loadPlans(dir).filter((p) => p.approval === 'approved');
+  return plans.length ? plans[plans.length - 1] : null;
+}
+export function supersededIds(dir, current = currentPlan(dir)) {
+  if (!current) return new Set();
+  const active = new Set(current.steps.map((s) => s.id));
+  const old = new Set();
+  for (const plan of loadPlans(dir)) if (plan.approval === 'approved' && plan.revision < current.revision) for (const s of plan.steps) if (!active.has(s.id)) old.add(s.id);
+  return old;
+}
+function normalizeSteps(steps) {
+  return steps.map((s) => ({ id: s.id, title: s.title, ...(s.agent ? { agent: s.agent } : {}), depends_on: s.depends_on || [], ...(s.est_minutes ? { est_minutes: s.est_minutes } : {}), ...(s.verify ? { verify: s.verify } : {}), ...(s.replaces?.length ? { replaces: s.replaces } : {}) }));
+}
+function writeNewRevision(dir, plan) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'plan.r' + plan.revision + '.json');
+  try { fs.writeFileSync(file, JSON.stringify(plan, null, 2) + '\n', { flag: 'wx' }); }
+  catch (error) { if (error.code === 'EEXIST') fail('개정 ' + plan.revision + ' 이(가) 이미 있습니다. 다시 시도하세요'); throw error; }
+}
+export function initPlan(dir, input, now = new Date()) {
+  const errors = validatePlanInput(input);
+  if (errors.length) fail('Plan 검증 실패:\n- ' + errors.join('\n- '));
+  if (planFiles(dir).length) fail('이미 Plan 이 있습니다. 변경은 revise 를 사용하세요');
+  const plan = { schema_version: 1, revision: 1, approval: 'approved', created_at: now.toISOString(), intent: input.intent.trim(), task: input.task || {}, steps: normalizeSteps(input.steps) };
+  writeNewRevision(dir, plan);
+  return plan;
+}
+// 순서·의존성·예상시간 변경이거나 replaces 로 완전히 대응되는 분할만 자동 승인한다. 그 밖(Step 추가·삭제·문구 변경)은 사용자 승인이 필요하다.
+export function classifyRevision(previous, nextSteps) {
+  const before = new Map(previous.steps.map((s) => [s.id, s]));
+  const after = new Map(nextSteps.map((s) => [s.id, s]));
+  const removed = [...before.keys()].filter((id) => !after.has(id));
+  const added = [...after.keys()].filter((id) => !before.has(id));
+  const reasons = [];
+  for (const [id, step] of after) if (before.has(id) && (before.get(id).title !== step.title || (before.get(id).verify || '') !== (step.verify || ''))) reasons.push('문구 변경: ' + id);
+  const replacedBy = new Set(added.flatMap((id) => after.get(id).replaces || []));
+  const unmatchedRemoved = removed.filter((id) => !replacedBy.has(id));
+  const unmatchedAdded = added.filter((id) => !(after.get(id).replaces || []).length || (after.get(id).replaces || []).some((r) => !removed.includes(r)));
+  if (unmatchedRemoved.length) reasons.push('Step 삭제: ' + unmatchedRemoved.join(', '));
+  if (unmatchedAdded.length) reasons.push('Step 추가: ' + unmatchedAdded.join(', '));
+  return { needsApproval: reasons.length > 0, reasons, removed, added };
+}
+export function revisePlan(dir, input, { reason, approved = false, now = new Date() } = {}) {
+  if (!reason || !String(reason).trim()) fail('개정 사유(--reason) 가 필요합니다');
+  const previous = currentPlan(dir);
+  if (!previous) fail('승인된 Plan 이 없습니다. init 을 먼저 실행하세요');
+  if (loadPlans(dir).some((p) => p.approval === 'proposed')) fail('승인 대기 중인 개정이 있습니다. approve 하거나 reject 하세요');
+  const errors = validatePlanInput(input);
+  if (errors.length) fail('Plan 검증 실패:\n- ' + errors.join('\n- '));
+  if (input.intent.trim() !== previous.intent) fail('intent(의도) 는 개정할 수 없습니다. 의도가 바뀌면 새 Plan 입니다');
+  const steps = normalizeSteps(input.steps);
+  const all = loadPlans(dir);
+  const retired = supersededIds(dir, previous);
+  const clash = steps.find((s) => retired.has(s.id));
+  if (clash) fail('폐기된 Step id 는 다시 쓸 수 없습니다: ' + clash.id);
+  const change = classifyRevision(previous, steps);
+  const auto = !change.needsApproval;
+  const plan = { schema_version: 1, revision: all[all.length - 1].revision + 1, approval: auto || approved ? 'approved' : 'proposed', created_at: now.toISOString(), intent: previous.intent, task: previous.task, steps, revision_info: { based_on: previous.revision, reason: String(reason).trim(), reasons: change.reasons, approved_by: auto ? 'auto' : approved ? 'user' : null } };
+  writeNewRevision(dir, plan);
+  return { plan, change };
+}
+export function approveRevision(dir, revision, now = new Date()) {
+  const entry = planFiles(dir).find((p) => p.revision === revision);
+  if (!entry) fail('개정 ' + revision + ' 이(가) 없습니다');
+  const plan = readJson(entry.file);
+  if (plan.approval !== 'proposed') fail('개정 ' + revision + ' 은(는) 승인 대기 상태가 아닙니다');
+  plan.approval = 'approved'; plan.revision_info.approved_by = 'user'; plan.revision_info.approved_at = now.toISOString();
+  atomicWrite(entry.file, plan);
+  return plan;
+}
+export function rejectRevision(dir, revision, now = new Date()) {
+  const entry = planFiles(dir).find((p) => p.revision === revision);
+  if (!entry) fail('개정 ' + revision + ' 이(가) 없습니다');
+  const plan = readJson(entry.file);
+  if (plan.approval !== 'proposed') fail('개정 ' + revision + ' 은(는) 승인 대기 상태가 아닙니다');
+  plan.approval = 'rejected'; plan.revision_info.rejected_at = now.toISOString();
+  atomicWrite(entry.file, plan);
+  return plan;
+}
+
+// ---- 상태 ----
+function statusFile(dir, agent) { return path.join(dir, 'status', agent.replace(/[^A-Za-z0-9_.-]/g, '_') + '.json'); }
+export function readStatuses(dir) {
+  const folder = path.join(dir, 'status');
+  let names = [];
+  try { names = fs.readdirSync(folder).filter((n) => n.endsWith('.json')); } catch { return []; }
+  return names.map((n) => readJson(path.join(folder, n))).filter(Boolean);
+}
+export function mergedSteps(dir) {
+  const merged = {};
+  for (const status of readStatuses(dir)) for (const [id, entry] of Object.entries(status.steps || {})) {
+    if (!merged[id] || entry.updated_at > merged[id].updated_at) merged[id] = { ...entry, agent: status.agent_id };
+  }
+  return merged;
+}
+export function transition(dir, { stepId, to, agent, type, reason, note, now = new Date() }) {
+  const plan = currentPlan(dir);
+  if (!plan) fail('승인된 Plan 이 없습니다');
+  const step = plan.steps.find((s) => s.id === stepId);
+  if (!step) fail('현재 개정(r' + plan.revision + ') 에 없는 Step 입니다: ' + stepId);
+  const merged = mergedSteps(dir);
+  const from = merged[stepId]?.state || 'PENDING';
+  if (!ALLOWED[from].includes(to)) fail(stepId + ': ' + from + ' → ' + to + ' 전이는 허용되지 않습니다');
+  if (to === 'IN_PROGRESS') {
+    const waiting = (step.depends_on || []).filter((d) => (merged[d]?.state || 'PENDING') !== 'DONE');
+    if (waiting.length) fail(stepId + ': 선행 Step 이 끝나지 않았습니다 (' + waiting.join(', ') + ')');
+  }
+  if (to === 'BLOCKED') {
+    if (!BLOCK_TYPES.includes(type)) fail('막힘 유형(--type) 은 ' + BLOCK_TYPES.join('/') + ' 중 하나여야 합니다');
+    if (!reason || !String(reason).trim()) fail('막힘 사유(--reason) 가 필요합니다');
+  }
+  const owner = agent || step.agent || 'main';
+  const file = statusFile(dir, owner);
+  const status = readJson(file) || { schema_version: 1, agent_id: owner, steps: {}, events: [] };
+  const at = now.toISOString();
+  const previous = merged[stepId];
+  const entry = { state: to, started_at: previous?.started_at || null, updated_at: at, attempts: previous?.attempts || 0 };
+  if (to === 'IN_PROGRESS') {
+    if (from === 'PENDING' || from === 'FAILED') entry.started_at = at;
+    if (from === 'FAILED') entry.attempts += 1;
+  }
+  if (to === 'FAILED') entry.attempts += 1;
+  if (to === 'BLOCKED') entry.blocker = { type, reason: String(reason).trim(), since: at };
+  if (note) entry.note = note;
+  status.steps[stepId] = entry;
+  status.events.push({ at, step: stepId, from, to, ...(to === 'BLOCKED' ? { type, reason: String(reason).trim() } : {}), ...(note ? { note } : {}) });
+  atomicWrite(file, status);
+  touch(dir, now);
+  return entry;
+}
+export function touch(dir, now = new Date()) { atomicWrite(path.join(dir, 'activity.json'), { last_activity: now.toISOString() }); }
+
+// ---- 분석(진행률·주의 필요) ----
+export function analyze(dir, { now = new Date(), thresholds = DEFAULT_THRESHOLDS } = {}) {
+  const plan = currentPlan(dir);
+  if (!plan) return null;
+  const merged = mergedSteps(dir);
+  const activity = readJson(path.join(dir, 'activity.json'))?.last_activity || null;
+  const minutes = (iso) => (iso ? (now - new Date(iso)) / 60000 : null);
+  const steps = plan.steps.map((s) => {
+    const state = merged[s.id]?.state || 'PENDING';
+    const entry = merged[s.id] || {};
+    const flags = [];
+    const elapsed = state === 'IN_PROGRESS' ? minutes(entry.started_at) : null;
+    if (state === 'IN_PROGRESS') {
+      const idle = minutes([activity, entry.updated_at].filter(Boolean).sort().pop());
+      if (idle !== null && idle > thresholds.stallMinutes) flags.push('stalled');
+      if (elapsed !== null && elapsed > (s.est_minutes || thresholds.longMinutes)) flags.push('long');
+    }
+    if (state === 'BLOCKED') flags.push(entry.blocker?.type === 'decision' ? 'needs-decision' : 'blocked');
+    if (state === 'FAILED') flags.push('failed');
+    return { id: s.id, title: s.title, agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
+  });
+  const done = steps.filter((s) => s.state === 'DONE').length;
+  const byAgent = {};
+  for (const s of steps) { const a = (byAgent[s.agent] ||= { agent: s.agent, done: 0, total: 0 }); a.total++; if (s.state === 'DONE') a.done++; }
+  const rank = { 'needs-decision': 0, stalled: 1, failed: 2, blocked: 3, long: 4 };
+  const attention = steps.flatMap((s) => s.flags.map((flag) => ({ step: s.id, flag }))).sort((a, b) => rank[a.flag] - rank[b.flag]);
+  const plans = loadPlans(dir);
+  return { revision: plan.revision, revisions: plans.length, pending_revisions: plans.filter((p) => p.approval === 'proposed').map((p) => p.revision), intent: plan.intent, task: plan.task, progress: { done, total: steps.length, percent: Math.round((done / steps.length) * 100) }, agents: Object.values(byAgent), steps, superseded: [...supersededIds(dir, plan)], attention, last_activity: activity };
+}
+
+// ---- 목록 ----
+export function listTasks(store = storeRoot(), options = {}) {
+  const out = [];
+  let repos = [];
+  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return out; }
+  for (const repo of repos) {
+    for (const wt of fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter((d) => d.isDirectory())) {
+      const dir = path.join(store, repo.name, wt.name);
+      const info = analyze(dir, options);
+      if (!info) continue;
+      const meta = readJson(path.join(dir, 'meta.json')) || {};
+      const alive = meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
+      const complete = info.progress.done === info.progress.total;
+      out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
+    }
+  }
+  return out;
+}

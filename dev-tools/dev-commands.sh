@@ -385,6 +385,7 @@ wr() {
 
     git -C "$main_repo" worktree remove "$wtpath"
     echo "✅ 삭제: $wtname"
+    echo "ℹ️  Plan 진행 기록은 ${PLAN_STATUS_STORE:-$HOME/.local/share/plan-status} 에 남아 있습니다 (plan-status list 로 확인)"
     wt
 }
 
