@@ -473,6 +473,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(once.stdout, /인증 개편/);
   // 인자 없이 실행하면 TUI(파이프에서는 간트 한 화면), help 는 도움말
   const bare = spawnSync(process.execPath, [cli], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, NO_COLOR: '1' } });
+  // 파이프로 내보내면 NO_COLOR 가 없어도 색 코드를 넣지 않는다
+  const piped = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, NO_COLOR: '' } });
+  assert.equal(piped.status, 0);
+  assert.doesNotMatch(piped.stdout, /\x1b\[/, '파이프 출력에 SGR 없음');
   assert.equal(bare.status, 0, bare.stderr);
   assert.match(bare.stdout, /^WBS /);
   assert.match(spawnSync(process.execPath, [cli, 'help'], { encoding: 'utf8' }).stdout, /보기 \(사람용\)[\s\S]*기록 \(에이전트용/);

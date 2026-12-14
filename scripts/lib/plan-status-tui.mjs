@@ -436,7 +436,7 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
 // ---- 실행 ----
 export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout } = {}) {
   const state = initState();
-  const frame = () => render(ps.listTasks(), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY });
+  const frame = () => render(ps.listTasks(), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
   if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame().join('\n') + '\n'); return; }
   const draw = () => stdout.write('\x1b[H' + frame().join('\x1b[K\n') + '\x1b[K');
   const finish = () => { clearInterval(timer); stdin.setRawMode(false); stdin.pause(); stdout.write('\x1b[?25h\x1b[?1049l'); };
