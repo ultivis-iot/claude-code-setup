@@ -565,6 +565,7 @@ WORKTREE_ROOT="/your/path/to/worktrees"
 | `wa` | Worktree 추가 (원격 브랜치 선택 또는 새 브랜치) |
 | `wr` | Worktree 삭제 (복수 선택: `1,3,5` / `1-3` / `a`=merged 전체) |
 | `gw` | `git worktree list` 단축 |
+| `wbs` | Plan 진행 상태 TUI(간트·표). `wbs list`·`wbs show` 로 요약 ([docs/references/plan-status.md](docs/references/plan-status.md)) |
 
 ### Claude Code 세션 명령어
 

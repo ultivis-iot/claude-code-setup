@@ -54,13 +54,16 @@ function clock(iso, now) {
 // ---- Story 묶음과 행 구성 ----
 export function groupStories(tasks) {
   const map = new Map();
+  // 같은 Story 안에서는 먼저 시작한 Task 가 위로 온다(시작 전 Task 는 아래)
+  const first = (t) => Math.min(...t.steps.map((s) => (s.started_at ? new Date(s.started_at).getTime() : Infinity)));
+  tasks = [...tasks].sort((a, b) => first(a) - first(b) || a.key.localeCompare(b.key));
   for (const t of tasks) { const name = t.story || NO_STORY; if (!map.has(name)) map.set(name, []); map.get(name).push(t); }
   return [...map.entries()].sort(([a], [b]) => (a === NO_STORY) - (b === NO_STORY) || a.localeCompare(b)).map(([name, list]) => ({
     name, tasks: list, steps: list.flatMap((t) => t.steps), attention: list.flatMap((t) => t.attention),
     done: list.every((t) => t.lifecycle === '종료'),
   }));
 }
-export function initState() { return { open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, scroll: 0 }; }
+export function initState({ mode = 'gantt' } = {}) { return { mode, open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, scroll: 0, scale: null, shift: 0 }; }
 function syncState(state, stories) {
   for (const story of stories) {
     const sid = 'g:' + story.name;
@@ -72,6 +75,15 @@ export function buildRows(tasks, state) {
   const stories = groupStories(tasks);
   syncState(state, stories);
   const rows = [];
+  if (state.mode === 'gantt') {
+    // 간트: 모든 Step 을 한 줄씩. Story·Task 이름은 묶음의 첫 줄에만 쓴다.
+    for (const story of stories) for (const [ti, task] of story.tasks.entries()) task.steps.forEach((step, si) => {
+      if (state.onlyAttention && !step.flags.length) return;
+      const prev = rows[rows.length - 1];
+      rows.push({ id: 's:' + task.key + ':' + step.id, kind: 'step', depth: 2, parent: -1, story, task, step, expandable: false, firstOfStory: !prev || prev.story !== story, firstOfTask: !prev || prev.task !== task });
+    });
+    return rows;
+  }
   const all = state.onlyAttention;
   for (const story of stories) {
     if (all && !story.attention.length) continue;
@@ -96,6 +108,14 @@ export function handleKey(state, key, rows) {
     else if (key === 'g') state.scroll = 0;
     else if (key === 'esc' || key === 'left' || key === 'enter') state.view = null;
     return { quit: false };
+  }
+  if (key === 't') { state.mode = state.mode === 'gantt' ? 'table' : 'gantt'; state.cursor = 0; state.top = 0; return { quit: false }; }
+  if (state.mode === 'gantt') {
+    if (key === '+' || key === '=') state.scale = Math.max(0, (state.scale ?? state.autoScale ?? 1) - 1);
+    else if (key === '-' || key === '_') state.scale = Math.min(SCALES.length - 1, (state.scale ?? state.autoScale ?? 1) + 1);
+    else if (key === 'left') { state.shift -= 8; return { quit: false }; }
+    else if (key === 'right') { state.shift += 8; return { quit: false }; }
+    else if (key === '0') { state.scale = null; state.shift = 0; }
   }
   const last = rows.length - 1;
   const row = rows[state.cursor];
@@ -180,18 +200,18 @@ function rowParts(row, state, c) {
   const marker = state.onlyAttention || state.open.has(row.id) ? '▾ ' : '▸ ';
   if (row.kind === 'story') {
     const s = row.story; const done = s.steps.filter((x) => x.state === 'DONE').length;
-    return [[' ', ''], ...col(marker + s.name, c.name - 1, rowColor(s.attention, s.done)), ...pad(segments(s.steps, c.bar - 1, { color: state.color }), c.bar), ...col(done + '/' + s.steps.length, c.count),
+    return [[state.cursorMark, ''], ...col(marker + s.name, c.name - 1, rowColor(s.attention, s.done)), ...pad(segments(s.steps, c.bar - 1, { color: state.color }), c.bar), ...col(done + '/' + s.steps.length, c.count),
       ...col(current(s.steps.length ? s.tasks.flatMap((t) => t.steps.map((x) => ({ ...x, task: t }))) : [], (x) => taskName(x.task).split('  ')[0] + ' › ' + x.id), c.cur + c.agent + c.took), ...col(s.attention.length ? '! ' + s.attention.length : '', c.rest, 'red')];
   }
   if (row.kind === 'task') {
     const t = row.task;
     const extra = [t.pending_revisions.length ? '승인 대기 r' + t.pending_revisions.join(',r') : '', t.attention.length ? '! ' + t.attention.length : ''].filter(Boolean).join('  ');
-    return [[' ', ''], ...col('  ' + marker + taskName(t), c.name - 1, rowColor(t.attention, t.lifecycle === '종료')), ...pad(segments(t.steps, c.bar - 1, { color: state.color }), c.bar), ...col(t.progress.done + '/' + t.progress.total, c.count),
+    return [[state.cursorMark, ''], ...col('  ' + marker + taskName(t), c.name - 1, rowColor(t.attention, t.lifecycle === '종료')), ...pad(segments(t.steps, c.bar - 1, { color: state.color }), c.bar), ...col(t.progress.done + '/' + t.progress.total, c.count),
       ...col(t.lifecycle === '중단' ? '(worktree 삭제됨)' : current(t.steps), c.cur + c.agent + c.took), ...col(extra, c.rest, 'red')];
   }
   const s = row.step;
   const waiting = s.state === 'PENDING' && s.depends_on.length ? '선행: ' + s.depends_on.join(', ') : '';
-  return [[' ', ''], ...col('      ' + ps.STATE_SYMBOL[s.state] + ' ' + s.id + '  ' + s.title, c.name - 1 + c.bar - 10, stepColor(s)), ...col(STATE_LABEL[s.state], 10 + c.count, stepColor(s)), ...col('', c.cur),
+  return [[state.cursorMark, ''], ...col('      ' + ps.STATE_SYMBOL[s.state] + ' ' + s.id + '  ' + s.title, c.name - 1 + c.bar - 10, stepColor(s)), ...col(STATE_LABEL[s.state], 10 + c.count, stepColor(s)), ...col('', c.cur),
     ...col(s.agent, c.agent), ...col(s.took_minutes === null ? '-' : s.took_minutes + '분', c.took), ...col(stepNote(s) || waiting, c.rest, s.flags.length ? stepColor(s) : '')];
 }
 
@@ -263,6 +283,112 @@ function detailScreen(task, step, width, now) {
   return L;
 }
 
+
+// ---- 간트 ----
+// 시간축 막대: 완료는 시작~완료, 진행 중은 시작~지금(+남은 예상), 막힘은 막힌 시각부터 지금까지 빨강.
+// 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간(est_minutes, 없으면 30분)만큼 예정으로 그린다.
+export const SCALES = [1, 5, 15, 60, 240, 1440];
+const DEFAULT_EST = 30;
+const MIN = 60000;
+export function schedule(steps, now) {
+  const byId = new Map(steps.map((s) => [s.id, s])); const end = new Map(); const out = new Map();
+  const t = (iso) => new Date(iso).getTime();
+  const plan = (s, seen = new Set()) => {
+    if (out.has(s.id)) return out.get(s.id);
+    if (seen.has(s.id)) return { segs: [], end: now }; seen.add(s.id);
+    const est = (s.est_minutes || DEFAULT_EST) * MIN; const segs = [];
+    if (s.state === 'DONE' && s.started_at) segs.push([t(s.started_at), t(s.finished_at), 'done']);
+    else if (s.state === 'IN_PROGRESS' && s.started_at) { segs.push([t(s.started_at), now, 'run']); if (t(s.started_at) + est > now) segs.push([now, t(s.started_at) + est, 'rest']); }
+    else if ((s.state === 'BLOCKED' || s.state === 'FAILED') && s.started_at) { const since = s.blocker ? t(s.blocker.since) : now; segs.push([t(s.started_at), since, 'run'], [since, now, 'stop']); }
+    else {
+      const ready = Math.max(now, ...(s.depends_on || []).filter((d) => byId.has(d)).map((d) => plan(byId.get(d), seen).end));
+      segs.push([ready, ready + est, 'plan']);
+    }
+    const info = { segs, end: Math.max(...segs.map((x) => x[1])) };
+    out.set(s.id, info); end.set(s.id, info.end); return info;
+  };
+  for (const s of steps) plan(s);
+  return out;
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+function gridStart(t, scale) { const d = new Date(t); d.setSeconds(0, 0); const unit = scale * 6; if (unit >= 1440) { d.setHours(0, 0); return d.getTime(); } const m = d.getHours() * 60 + d.getMinutes(); d.setHours(0, Math.floor(m / unit) * unit); return d.getTime(); }
+const axisLabel = (t, scale) => { const d = new Date(t); return scale >= 240 ? pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) : pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+const scaleLabel = (m) => (m >= 1440 ? m / 1440 + '일' : m >= 60 ? m / 60 + '시간' : m + '분');
+const BAR = { done: ['█', 'green'], run: ['█', 'yellow'], stop: ['█', 'red'], rest: ['░', 'yellow'], plan: ['░', 'dim'] };
+const BAR_PLAIN = { done: '█', run: '▓', stop: '■', rest: '░', plan: '·' };
+function ganttColumns(width) {
+  const wide = width >= 150; const mid = width >= 110;
+  const story = wide ? 16 : mid ? 12 : 0; const task = wide ? 22 : mid ? 18 : 14; const step = wide ? 28 : mid ? 22 : 18;
+  const agent = width >= 100 ? (wide ? 10 : 9) : 0; const flag = wide ? 18 : mid ? 12 : 8;
+  const left = 1 + story + task + step + agent;
+  return { story, task, step, agent, flag, left, line: Math.max(10, width - left - 2 - flag) };
+}
+// 열 사이에 한 칸을 띄운다
+const gap = (text, w) => (w ? fit(text, w - 1) + ' ' : '');
+function renderGantt(tasks, state, { width, height, color, now }) {
+  const opts = { color };
+  const nowMs = now.getTime();
+  const rows = buildRows(tasks, state);
+  const plans = new Map(tasks.map((t) => [t.key, schedule(t.steps, nowMs)]));
+  const c = ganttColumns(width);
+  // 눈금: 처음에는 전체 기간(가장 이른 시작 ~ 가장 늦은 예정 끝)이 들어가는 가장 작은 눈금
+  const all = [...plans.values()].flatMap((m) => [...m.values()].flatMap((p) => p.segs));
+  const lo = all.length ? Math.min(nowMs, ...all.map((x) => x[0])) : nowMs; const hi = all.length ? Math.max(nowMs, ...all.map((x) => x[1])) : nowMs;
+  state.autoScale = SCALES.findIndex((m) => (hi - lo) / (m * MIN) <= c.line - 2); if (state.autoScale < 0) state.autoScale = SCALES.length - 1;
+  const scale = SCALES[state.scale ?? state.autoScale];
+  const origin = gridStart(lo, scale) + state.shift * scale * MIN;
+  const cell = (t) => Math.floor((t - origin) / (scale * MIN));
+  const nowCell = cell(nowMs);
+  const sep = (mid) => line([['─'.repeat(c.left) + mid + '─'.repeat(c.line) + mid + '─'.repeat(c.flag), 'dim']], width, opts);
+  const out = [];
+  const alerts = tasks.reduce((n, t) => n + t.attention.length, 0);
+  out.push(line([['WBS', 'bold'], ['   Story ' + groupStories(tasks).filter((s) => s.name !== NO_STORY).length + ' · Task ' + tasks.length + ' · 주의 ' + alerts + (state.onlyAttention ? '   (주의 항목만)' : ''), ''], ['    눈금 ' + scaleLabel(scale) + '/칸', 'dim']], width, opts));
+  // 머리글: 열 이름 + 시간 눈금(6칸마다), 다음 줄에 지금 표시
+  const axis = Array(c.line).fill(' ');
+  for (let i = 0; i < c.line; i += 6) { const lab = axisLabel(origin + i * scale * MIN, scale); for (let k = 0; k < lab.length && i + k < c.line; k++) axis[i + k] = lab[k]; }
+  const heads = [[' ', ''], [gap('Story', c.story), 'dim'], [gap('Task', c.task), 'dim'], [gap('Step', c.step), 'dim'], [gap('담당', c.agent), 'dim'], ['│', 'dim'], [axis.join(''), 'dim'], ['│', 'dim'], [fit(' 주의', c.flag), 'dim']];
+  out.push(line(heads, width, opts));
+  const mark = Array(c.line).fill(' '); if (nowCell >= 0 && nowCell < c.line) mark[nowCell] = '▼';
+  out.push(line([[' '.repeat(c.left), ''], ['│', 'dim'], [mark.join(''), 'blue'], ['│', 'dim'], [nowCell >= 0 && nowCell < c.line ? ' 지금 ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes()) : '', 'blue']], width, opts));
+  out.push(sep('┼'));
+  // 본문: 묶음 사이 구분선은 행 수에 포함해 스크롤한다
+  const lines = [];
+  rows.forEach((row, index) => {
+    if (index && row.firstOfStory) lines.push({ sep: 'story' });
+    else if (index && row.firstOfTask) lines.push({ sep: 'task' });
+    lines.push({ row, index });
+  });
+  const bodyHeight = Math.max(3, height - out.length - 4);
+  const at = lines.findIndex((l) => l.index === state.cursor);
+  state.cursor = Math.min(state.cursor, Math.max(0, rows.length - 1));
+  if (at < state.top) state.top = Math.max(0, at);
+  if (at >= state.top + bodyHeight) state.top = at - bodyHeight + 1;
+  for (let i = 0; i < bodyHeight; i++) {
+    const item = lines[state.top + i];
+    if (!item) { out.push(i === 0 && !rows.length ? line([[tasks.length ? ' 주의가 필요한 항목이 없습니다' : ' 등록된 Plan 이 없습니다 (' + ps.storeRoot() + ')', '']], width, opts) : line([[' '.repeat(c.left), ''], ['│', 'dim'], [' '.repeat(c.line), ''], ['│', 'dim']], width, opts)); continue; }
+    if (item.sep === 'story') { out.push(sep('┼')); continue; }
+    if (item.sep === 'task') { out.push(line([[' '.repeat(1 + c.story), ''], ['╌'.repeat(c.left - 1 - c.story), 'dim'], ['│', 'dim'], ['╌'.repeat(c.line), 'dim'], ['│', 'dim']], width, opts)); continue; }
+    const { row } = item; const s = row.step; const selected = item.index === state.cursor;
+    const cells = Array.from({ length: c.line }, (_, k) => (k === nowCell ? ['│', 'blue'] : [' ', '']));
+    for (const [a, b, kind] of plans.get(row.task.key).get(s.id).segs) {
+      const from = Math.max(0, cell(a)); const to = Math.min(c.line, Math.max(cell(a) + 1, Math.ceil((b - origin) / (scale * MIN))));
+      for (let k = from; k < to; k++) cells[k] = color ? BAR[kind] : [BAR_PLAIN[kind], ''];
+    }
+    const merged = []; for (const [ch, col2] of cells) { const last = merged[merged.length - 1]; if (last && last[1] === col2) last[0] += ch; else merged.push([ch, col2]); }
+    const flag = stepNote(s);
+    out.push(line([[selected && !color ? '›' : ' ', ''], [gap(row.firstOfStory ? row.story.name : '', c.story), 'bold'], [gap(row.firstOfTask ? taskName(row.task) : '', c.task), ''],
+      [gap(s.id + ' ' + s.title, c.step), stepColor(s)], [gap(s.agent, c.agent), 'dim'], ['│', 'dim'], ...merged, ['│', 'dim'], [fit(flag ? ' ' + flag : '', c.flag), s.flags.length ? stepColor(s) : '']], width, { color, selected }));
+  }
+  out.push(sep('┴'));
+  const cur = rows[state.cursor]?.step; const ct = rows[state.cursor]?.task;
+  const info = cur ? [cur.id + ' ' + cur.title, cur.agent, cur.started_at ? clock(cur.started_at, now) + ' 시작' : '시작 전', cur.finished_at ? clock(cur.finished_at, now) + ' 완료' : '', cur.blocker ? clock(cur.blocker.since, now) + ' 막힘(' + cur.blocker.type + '): ' + cur.blocker.reason : '', cur.took_minutes !== null ? cur.took_minutes + '분' : ''].filter(Boolean).join(' · ') : '';
+  out.push(line([[' ' + info, ''], [ct ? '   (' + ct.key + ')' : '', 'dim']], width, opts));
+  out.push(line(color ? [[' ', ''], ['█', 'green'], [' 완료  ', 'dim'], ['█', 'yellow'], [' 진행 중  ', 'dim'], ['█', 'red'], [' 막힘  ', 'dim'], ['░', 'yellow'], [' 남은 예상  ', 'dim'], ['░', 'dim'], [' 예정  ', 'dim'], ['│', 'blue'], [' 지금', 'dim']]
+    : [[' █ 완료  ▓ 진행 중  ■ 막힘  ░ 남은 예상  · 예정  │ 지금', '']], width, opts));
+  out.push(line([['↑↓ 이동  Enter 상세  ←→ 시간 이동  +/- 눈금  0 처음 눈금  t 표  a 주의만  q 종료', 'dim']], width, opts));
+  return out.slice(0, height).concat(Array(Math.max(0, height - out.length)).fill(' '.repeat(width)));
+}
+
 // ---- 렌더링 ----
 export function render(tasks, state, { width = 80, height = 24, color = true, now = new Date() } = {}) {
   const out = [];
@@ -283,6 +409,7 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
     }
   }
   state.color = color;
+  if (state.mode === 'gantt') return renderGantt(tasks, state, { width, height, color, now });
   const rows = buildRows(tasks, state);
   state.cursor = Math.min(state.cursor, Math.max(0, rows.length - 1));
   const bodyHeight = Math.max(3, height - 5 - PANEL_LINES);
@@ -298,12 +425,14 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
   for (let i = 0; i < bodyHeight; i++) {
     const row = body[i];
     if (!row) { out.push(i === 0 && !rows.length ? line([[tasks.length ? ' 주의가 필요한 항목이 없습니다' : ' 등록된 Plan 이 없습니다 (' + ps.storeRoot() + ')', '']], width, opts) : ' '.repeat(width)); continue; }
-    out.push(line(rowParts(row, state, c), width, { color, selected: state.top + i === state.cursor }));
+    const selected = state.top + i === state.cursor;
+    state.cursorMark = selected && !color ? '›' : ' ';
+    out.push(line(rowParts(row, state, c), width, { color, selected }));
   }
   out.push(line([['─'.repeat(width), 'dim']], width, opts));
   const info = panel(rows[state.cursor], width, now, color);
   for (let i = 0; i < PANEL_LINES; i++) out.push(line(info[i] ? [[' ', ''], ...info[i]] : [], width, opts));
-  out.push(line([['↑↓ 이동  →/Enter 펼침·상세  ← 접기  a 주의만  r 새로고침  q 종료', 'dim']], width, opts));
+  out.push(line([['↑↓ 이동  →/Enter 펼침·상세  ← 접기  t 간트  a 주의만  r 새로고침  q 종료', 'dim']], width, opts));
   return out;
 }
 

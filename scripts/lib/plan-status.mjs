@@ -373,7 +373,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     if (state === 'BLOCKED') flags.push(entry.blocker?.type === 'decision' ? 'needs-decision' : 'blocked');
     if (state === 'FAILED') flags.push('failed');
     const took = entry.started_at ? ((state === 'DONE' ? new Date(entry.finished_at || entry.updated_at) : now) - new Date(entry.started_at)) / 60000 : null;
-    return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
+    return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), started_at: entry.started_at || null, finished_at: state === 'DONE' ? entry.finished_at || entry.updated_at : null, agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
   });
   const done = steps.filter((s) => s.state === 'DONE').length;
   const byAgent = {};

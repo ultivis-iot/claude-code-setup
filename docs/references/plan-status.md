@@ -1,6 +1,6 @@
 # Plan 진행 상태 (plan-status)
 
-에이전트가 승인된 Plan 의 Step 목록을 JSON 으로 두고, 각 Step 을 시작·완료·막힘으로 갱신하며 진행한다. 에이전트는 다음 Step 을 파일에서 읽고, 사람은 `plan-status list`·`show`·`tui` 로 진행 상황을 본다. 외부 서비스(Notion·GitHub)에는 쓰지 않는다.
+에이전트가 승인된 Plan 의 Step 목록을 JSON 으로 두고, 각 Step 을 시작·완료·막힘으로 갱신하며 진행한다. 에이전트는 다음 Step 을 파일에서 읽고, 사람은 셸에서 `wbs`(TUI)·`wbs list`·`wbs show` 로 진행 상황을 본다. 외부 서비스(Notion·GitHub)에는 쓰지 않는다.
 
 ## 저장 위치
 
@@ -35,7 +35,7 @@
 
 ## 명령
 
-셸에서는 dev-tools 가 정의하는 `plan-status` 함수를 쓴다. 에이전트·스크립트는 셸 함수를 읽지 않으므로 `node ~/.claude/scripts/plan-status.mjs`(Codex: `node ~/.codex/scripts/plan-status.mjs`)로 실행한다. 아래 예시의 `plan-status` 는 둘 중 하나를 뜻한다.
+셸에서는 dev-tools 가 정의하는 `wbs` 함수를 쓴다(`plan-status` 는 같은 함수의 긴 이름). 인자 없이 `wbs` 를 실행하면 TUI 가 열린다. 에이전트·스크립트는 셸 함수를 읽지 않으므로 `node ~/.claude/scripts/plan-status.mjs`(Codex: `node ~/.codex/scripts/plan-status.mjs`)로 실행한다. 아래 예시의 `plan-status` 는 둘 중 하나를 뜻한다.
 
 ```text
 plan-status init --file plan.json [--activity files] # 개정 1 등록 (Hook 없는 에이전트는 --activity files)
@@ -48,6 +48,7 @@ plan-status step note s1 --note "조사 끝, 구현 시작 전"   # 상태·담�
 plan-status revise --file plan.json --reason 사유 [--approve]
 plan-status approve 3 | reject 3
 plan-status touch                                 # 활동 시각 갱신(Hook 용)
+plan-status                                       # 인자 없이 = TUI (tui [--once] 와 같음)
 plan-status show [--json] | list [--json] | tui [--once]
 plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 정리(--yes 없으면 목록만)
 ```
@@ -95,7 +96,17 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 
 ## TUI
 
-`plan-status tui` 는 모든 Task 를 `Story → Task → Step` 표로 보여주고 1초마다 다시 읽는다. Story 는 Plan 의 `story` 값으로 묶고, 값이 없는 Task 는 `(Story 없음)` 아래에 둔다.
+`wbs`(또는 `plan-status tui`)는 모든 Task 를 1초마다 다시 읽어 보여준다. 화면은 간트(기본)와 표 두 가지이고 `t` 로 바꾼다. Story 는 Plan 의 `story` 값으로 묶고, 값이 없는 Task 는 `(Story 없음)` 아래에 둔다. 같은 Story 안에서는 먼저 시작한 Task 가 위에 온다.
+
+### 간트 화면
+
+- 왼쪽 열은 Story, Task, Step, 담당이다. Story·Task 이름은 묶음의 첫 줄에만 쓰고, Story 사이는 실선, Task 사이는 점선으로 나눈다.
+- 오른쪽은 시간축이다. 완료 Step 은 시작~완료, 진행 중은 시작~지금과 남은 예상 시간(`est_minutes`), 막힘·실패는 막힌 시각부터 지금까지 다른 색으로 그린다. 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간(없으면 30분)만큼 예정으로 그린다. 세로선은 지금 시각이다.
+- 눈금은 처음에 전체 기간이 들어가는 가장 작은 값(1분·5분·15분·1시간·4시간·1일)을 고른다. `+`/`-` 로 바꾸고 `←`/`→` 로 시간축을 옮기며 `0` 으로 처음 눈금에 돌아간다.
+- 색이 있으면 초록 완료, 노랑 진행 중, 빨강 막힘, 노란 `░` 남은 예상, 회색 `░` 예정으로, 색이 없으면 `█` 완료, `▓` 진행 중, `■` 막힘, `░` 남은 예상, `·` 예정으로 그린다. 하단에 선택한 Step 의 시작·막힘·완료 시각이 나온다.
+
+### 표 화면
+
 
 - 열: 항목, 단계 진행, 현재 단계, 담당, 경과, 주의 / 사유.
 - 단계 진행 막대는 칸 하나가 Step 하나(Plan 순서)다. 폭에 여유가 있으면 Step 마다 최대 4칸으로 넓힌다. 색을 쓰는 터미널에서는 막대 색(초록 완료, 노랑 진행 중, 빨강 막힘·실패, 회색 `░` 대기)으로, 색이 없으면(`NO_COLOR`) 기호(`█` 완료, `▶` 진행 중, `■` 막힘·실패, `·` 대기)로 구분한다. Story 행은 하위 Task 의 칸을 이어 붙인다. 폭을 넘으면 앞쪽 완료 구간을 `█×N` 으로 줄인다.
@@ -103,7 +114,7 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 - 하단에는 선택한 Task 의 단계 흐름(`depends_on` 깊이로 나눈 층, 예: `db → api → [pg · e2e · doc]`)과 진행 중인 Step 이 나온다. Story 를 고르면 Task 별 막대가 나온다.
 - Step 행에서 Enter(또는 →)를 누르면 상세 화면이 열린다. 상태·담당·경과·선행·시도 횟수, 내용(`detail`), 완료 기준(`verify`), 막힌 사유, 기록(시작·완료·막힘과 `step note` 메모, 로컬 시각)을 보여준다. ↑↓ 스크롤, Esc·← 목록.
 
-키: ↑↓(j/k) 이동, →/Enter 펼침·상세, ← 접기·부모로, `g`/`G` 처음·끝, `a` 주의 항목만, `r` 즉시 새로고침, `q` 종료. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
+키(표 화면): ↑↓(j/k) 이동, →/Enter 펼침·상세, ← 접기·부모로, `g`/`G` 처음·끝, `a` 주의 항목만, `r` 즉시 새로고침, `t` 간트, `q` 종료. 간트 화면에서는 Enter 가 상세, ←→ 가 시간 이동이다. 선택한 행은 배경색으로, 색이 없으면 줄 앞 `›` 로 표시한다. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
 
 ## 제한 사항
 

@@ -1,16 +1,23 @@
 #!/usr/bin/env node
-// plan-status: Plan/Step 진행 상태 기록·조회 CLI. 사용법은 --help.
+// plan-status: Plan/Step 진행 상태 기록·조회 CLI. 셸에서는 wbs(인자 없이 = TUI). 사용법은 --help.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ps from './lib/plan-status.mjs';
 import { runTui } from './lib/plan-status-tui.mjs';
 
-const HELP = `plan-status <명령> [옵션]
+const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트는 node <설치 루트>/scripts/plan-status.mjs)
 
-저장 위치 (기본: 현재 디렉터리의 tmp/plan-status, --dir 로 지정 가능)
+보기 (사람용)
+  (명령 없음)                              TUI. 간트(시간축) 화면, t 로 표 화면 (터미널이 아니면 한 화면 출력)
+  list [--json]                            모든 Task 한 줄 요약
+  show [--json]                            현재 worktree Task 의 트리·주의 필요 항목
+  tui [--once]                             명령 없음과 같음 (--once: 한 화면만 출력)
+  prune [--days 30] [--include-stopped] [--yes]
+                                           끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
+
+기록 (에이전트용, 기본 대상은 현재 디렉터리의 tmp/plan-status, --dir 로 지정)
   link [--worktree 경로]                   중앙 저장소를 만들고 <worktree>/tmp/plan-status 심볼릭 링크 생성
-Plan
   init --file plan.json [--activity hook|files]
                                            Plan 등록(개정 1). intent·steps 필수, story·Step 의 detail·verify 선택.
                                            Hook 이 없는 에이전트는 --activity files
@@ -18,17 +25,11 @@ Plan
   revise --file plan.json --reason 사유 [--approve]
                                            개정본 추가. Step 추가·삭제·문구 변경은 사용자 승인 필요(--approve)
   approve <개정번호> / reject <개정번호>   승인 대기 개정 처리
-Step 상태 (에이전트용)
   step start|done|fail <id> [--note 메모] [--agent 이름]
   step block <id> --type decision|dependency|external|error --reason 사유
-  step note <id> --note 메모                상태는 그대로 두고 진행 메모만 남김
+  step note <id> --note 메모                상태·담당·경과는 그대로 두고 메모만 남김
   touch                                    활동 시각 갱신(Hook 용, 출력 없음)
-조회
-  list [--json]                            모든 Task 한 줄 요약
-  show [--json]                            현재 Task 의 트리·주의 필요 항목
-  tui [--once]                             Story → Task → Step 표와 Step 상세 TUI (--once: 한 화면만 출력)
-  prune [--days 30] [--include-stopped] [--yes]
-                                           끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
+
 공통: --store 경로(중앙 저장소 재정의, 또는 PLAN_STATUS_STORE)
 `;
 
@@ -77,7 +78,9 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
   const { positional, options } = parse(argv);
   if (options.store) process.env.PLAN_STATUS_STORE = options.store;
   const [command, sub, third] = positional;
-  if (!command || options.help || command === 'help') { io.out(HELP); return 0; }
+  if (options.help || command === 'help') { io.out(HELP); return 0; }
+  // 인자 없이 실행하면 TUI(터미널이 아니면 한 화면 출력)
+  if (!command) { runTui({ once: !!options.once }); return 0; }
   try {
     switch (command) {
       case 'link': { const r = ps.link(options.worktree || process.cwd()); io.out((r.created ? '연결: ' : '이미 연결됨: ') + r.linkPath + ' → ' + r.dir); return 0; }
@@ -155,7 +158,7 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         for (const t of tasks) io.out(ps.clean(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : '')));
         return 0;
       }
-      default: throw new ps.PlanStatusError('알 수 없는 명령: ' + command + ' (plan-status --help)');
+      default: throw new ps.PlanStatusError('알 수 없는 명령: ' + command + ' (wbs help)');
     }
   } catch (error) {
     if (error instanceof ps.PlanStatusError) { io.err('오류: ' + error.message); return 1; }
