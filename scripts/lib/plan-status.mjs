@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { deriveImported } from './plan-status-import.mjs';
+import { deriveImported, nativePullRequest, pullRequestRef, prCheckedAt, PR_LIST_BUDGET_MS } from './plan-status-import.mjs';
 
 export const BLOCK_TYPES = ['decision', 'dependency', 'external', 'error'];
 export const DEFAULT_THRESHOLDS = { stallMinutes: 10, longMinutes: 30 };
@@ -478,11 +478,16 @@ export function loadThresholds(dir) {
   return { ...DEFAULT_THRESHOLDS };
 }
 // 기록 하나의 진행률·주의 필요 항목. 가져온 기록(source: imported)은 저장된 상태 대신 worktree·git·PR 에서 그때그때 추정한다
-// (options.pullRequest: PR 조회 함수 교체, options.store: PR 캐시를 쓸 중앙 저장소).
-export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), pullRequest } = {}) {
+// (options.pullRequest: PR 조회 함수 교체, options.store: PR 캐시를 쓸 중앙 저장소,
+//  options.deadline: 이 시각(Date.now() 기준 ms)이 지나면 PR 을 새로 조회하지 않고 캐시만 쓴다,
+//  options.nativePr: false 면 hook 으로 기록한 Task 의 PR 은 조회하지 않는다(pull_request: null),
+//  options.prBudget: { left: n } 이면 새 PR 조회를 n 건까지만 시작한다(listTasks 의 maxPrLookups),
+//  options.freshPrOnly: 가져온 기록의 pr_known 을 이번 조회 성공이나 만료 전 캐시일 때만 true 로 본다(prune)).
+export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), pullRequest, deadline, prBudget, nativePr = true, freshPrOnly = false } = {}) {
   const meta = readJson(path.join(dir, 'meta.json')) || {};
+  const prOptions = { now, store, deadline, prBudget, ...(pullRequest ? { pullRequest } : {}) };
   if (meta.source === 'imported') {
-    const derived = deriveImported(dir, meta, { now, store, ...(pullRequest ? { pullRequest } : {}) });
+    const derived = deriveImported(dir, meta, prOptions);
     // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
     const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
     // 예전 형식(가져올 때 Plan·상태를 저장하던 때)의 기록은 worktree 를 더 읽을 수 없고 PR 도 병합되지 않았으면 저장된 Plan·상태를 보여 준다.
@@ -492,13 +497,13 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     const storedTouched = stored ? readJson(path.join(dir, 'activity.json'))?.last_activity : null;
     // 저장된 상태를 보여 줄 때 단계 이름은 PR 이 있으면 PR 상태, 없으면 저장된 기록이라는 표시(파일에서 추정한 단계와 섞지 않는다)
     const storedPhase = derived.merged.pr ? derived.phase : '저장된 상태(worktree 없음)';
-    const common = { source: 'imported', pr_known: derived.prKnown };
-    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: [storedTouched, derived.lastEvent].filter(Boolean).sort().pop() || null, now, thresholds }), ...common, phase: storedPhase, alive: false };
-    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), ...common, phase: derived.phase, alive: derived.alive };
+    const common = { source: 'imported', pr_known: freshPrOnly ? derived.prFresh : derived.prKnown };
+    if (stored) return { ...summarize({ plan: stored, plans: loadPlans(dir), merged: mergedSteps(dir), meta: seen, touched: [storedTouched, derived.lastEvent].filter(Boolean).sort().pop() || null, now, thresholds }), ...common, phase: storedPhase, alive: false, pull_request: pullRequestRef(derived.pr) };
+    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: derived.lastEvent, now, thresholds }), ...common, phase: derived.phase, alive: derived.alive, pull_request: pullRequestRef(derived.pr) };
   }
   const plan = currentPlan(dir);
   if (!plan) return null;
-  return summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds });
+  return { ...summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds }), pull_request: nativePr ? nativePullRequest(dir, meta, prOptions) : null };
 }
 function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
   const source = meta.activity_source || 'hook';
@@ -530,10 +535,11 @@ function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
 
 // ---- 정리 ----
 // 끝난(또는 worktree 가 지워진 채 멈춘) Task 기록 중 마지막 활동이 days 일보다 오래된 것을 고른다. apply 일 때만 지운다.
-// 가져온 기록 중 PR 을 한 번도 확인하지 못한 것(gh 실패·시간 초과)은 병합 여부를 몰라 고르지 않는다.
+// 가져온 기록은 이번에 PR 조회에 성공했거나 만료 전 캐시가 있을 때만 고른다. 조회 실패·시간 상한 때문에 만료된 캐시만 있으면 병합 여부가 바뀌었을 수 있어 고르지 않는다.
+// hook 으로 기록한 Task 는 저장된 상태로만 고르므로 PR 을 조회하지 않는다.
 export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date(), pullRequest } = {}) {
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
-  const picked = listTasks(store, { now, ...(pullRequest ? { pullRequest } : {}) }).filter((t) => {
+  const picked = listTasks(store, { now, nativePr: false, freshPrOnly: true, ...(pullRequest ? { pullRequest } : {}) }).filter((t) => {
     if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
@@ -549,22 +555,27 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
 }
 
 // ---- 목록 ----
+// PR 조회는 목록 한 번에 PR_LIST_BUDGET_MS 안에서만 새로 시작한다(options.deadline 으로 바꿀 수 있음). 넘으면 남은 Task 는 캐시를 쓴다.
+// options.maxPrLookups 를 주면 새 PR 조회를 그 건수까지만 시작한다(0 이면 캐시만). options.prBudget({ left: n })을 직접 주면 여러 목록이 한도를 함께 쓴다(TUI 갱신 주기). 조회는 PR 을 가장 오래전에 확인한(또는 확인한 적 없는) 기록부터
+// 해서 예산이 기록 사이에 고르게 돈다. 출력 순서는 디렉터리 순서 그대로다.
 export function listTasks(store = storeRoot(), options = {}) {
+  const { maxPrLookups, ...rest } = options;
+  options = { deadline: Date.now() + PR_LIST_BUDGET_MS, ...rest, ...(Number.isFinite(maxPrLookups) ? { prBudget: { left: maxPrLookups } } : {}) };
   const out = [];
   let repos = [];
   // . 으로 시작하는 이름(잠금 파일 등)은 기록이 아니다
   const visible = (d) => d.isDirectory() && !d.name.startsWith('.');
   try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return out; }
-  for (const repo of repos) {
-    for (const wt of fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible)) {
-      const dir = path.join(store, repo.name, wt.name);
-      const info = analyze(dir, { store, ...options });
-      if (!info) continue;
-      const meta = readJson(path.join(dir, 'meta.json')) || {};
-      const alive = typeof info.alive === 'boolean' ? info.alive : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
-      const complete = info.progress.done === info.progress.total;
-      out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
-    }
+  const entries = repos.flatMap((repo) => fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
+  const infos = new Map();
+  for (const e of entries.map((x) => ({ ...x, checked: prCheckedAt(x.dir) })).sort((a, b) => a.checked - b.checked)) infos.set(e.dir, analyze(e.dir, { store, ...options }));
+  for (const { repo, wt, dir } of entries) {
+    const info = infos.get(dir);
+    if (!info) continue;
+    const meta = readJson(path.join(dir, 'meta.json')) || {};
+    const alive = typeof info.alive === 'boolean' ? info.alive : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
+    const complete = info.progress.done === info.progress.total;
+    out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
   }
   return out;
 }

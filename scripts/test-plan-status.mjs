@@ -1143,9 +1143,16 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const unknown = ps.prune(store, { days: 30, includeStopped: true, now: new Date(now.getTime() + 2000), pullRequest: failing }).map((x) => x.key);
   assert.ok(!unknown.includes(keyOf(older)), 'PR 조회 실패 기록은 고르지 않는다: ' + unknown);
   // 조회에 실패해도 마지막으로 확인한 결과(캐시)를 쓴다
-  ps.prune(store, { days: 30, now: new Date(now.getTime() + 3000), pullRequest: byBranch });
-  const kept = find({ pullRequest: failing, now: new Date(now.getTime() + 3000 + PR_CACHE_MS_T + 1000) })(keyOf(older));
+  // (실패는 1분 기억하므로 1분이 지난 뒤에 다시 조회해 성공한다)
+  const afterFail = 2000 + PR_CACHE_MS_T + 1000;
+  ps.prune(store, { days: 30, now: new Date(now.getTime() + afterFail), pullRequest: byBranch });
+  const kept = find({ pullRequest: failing, now: new Date(now.getTime() + afterFail + PR_CACHE_MS_T + 1000) })(keyOf(older));
   assert.equal(kept.lifecycle, '종료', '실패하면 마지막 확인 결과'); assert.equal(kept.pr_known, true);
+  // 2라운드 리뷰: prune 은 만료된 캐시(이번 조회 실패·시간 상한)로는 지우지 않는다. 같은 브랜치에 새 PR 이 생겼을 수 있다
+  const staleKeys = ps.prune(store, { days: 30, now: new Date(now.getTime() + afterFail + 3 * PR_CACHE_MS_T), pullRequest: failing }).map((x) => x.key);
+  assert.ok(!staleKeys.includes(keyOf(older)), '만료된 병합 캐시로는 고르지 않는다: ' + staleKeys);
+  const freshKeys = ps.prune(store, { days: 30, now: new Date(now.getTime() + afterFail + 5 * PR_CACHE_MS_T), pullRequest: byBranch }).map((x) => x.key);
+  assert.ok(freshKeys.includes(keyOf(older)), '조회에 성공하면 고른다: ' + freshKeys);
 
   // mergedAt 이 null 이면 리뷰 종료는 PR 생성 시각
   const nul = mk('r5-null', '10-null');
@@ -1223,7 +1230,7 @@ if (process.platform !== 'win32') {
     const took = Date.now() - started;
     assert.ok(took >= imp.GH_TIMEOUT_MS - 500 && took < imp.GH_TIMEOUT_MS + 5000, 'gh 를 5초에 끊는다: ' + took + 'ms');
     const again = Date.now();
-    assert.equal(imp.ghPullRequest(temporary, 'y'), undefined);
+    assert.equal(imp.ghPullRequest(temporary, 'y'), imp.PR_SKIPPED, '대기 중에는 실패가 아니라 조회 생략');
     second = Date.now() - again;
   } finally { process.env.PATH = savedPath; }
   assert.ok(second < 1000, '시간 초과 뒤 1분 동안은 gh 를 부르지 않는다: ' + second + 'ms');
@@ -1269,6 +1276,359 @@ if (process.platform !== 'win32') {
   const task = ps.listTasks(store, { now: later, pullRequest: () => { called++; return null; } }).find((x) => x.key === 'r7-repo/r7-wt');
   assert.equal(called, 0, '조회할 곳이 없으면 gh 를 부르지 않는다');
   assert.equal(task.lifecycle, '종료'); assert.equal(task.pr_known, true); assert.match(task.phase, /병합됨/);
+}
+
+// Task 별 pull_request: 가져온 기록·hook 기록 모두 { number, state, url } 또는 null
+{
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const imp = await import('./lib/plan-status-import.mjs');
+  const store = path.join(temporary, 'pr-store');
+  const repo = path.join(temporary, 'pr-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const mkWt = (name, branch) => {
+    const wt = path.join(temporary, name);
+    git(repo, 'worktree', 'add', '-q', '-b', branch, wt);
+    mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+    writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n' + name + '\n\n## 범위\n\n1. 하나\n');
+    return wt;
+  };
+  const nowT = new Date();
+  const prInfo = () => ({ number: 21, state: 'OPEN', url: 'https://example.invalid/o/r/pull/21', createdAt: new Date(nowT.getTime() - 3600000).toISOString(), mergedAt: null });
+  const expected = { number: 21, state: 'OPEN', url: 'https://example.invalid/o/r/pull/21' };
+  // 가져온 기록
+  const w = mkWt('pr-imp-wt', '21-imp');
+  imp.importWorktree(w, { store, pullRequest: () => null, now: nowT });
+  const key = 'pr-repo/pr-imp-wt';
+  rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+  const hit = ps.listTasks(store, { now: new Date(nowT.getTime() + 1000), pullRequest: prInfo }).find((x) => x.key === key);
+  assert.deepEqual(hit.pull_request, expected);
+  rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+  const none = ps.listTasks(store, { now: new Date(nowT.getTime() + 2000), pullRequest: () => undefined }).find((x) => x.key === key);
+  assert.equal(none.pull_request, null, 'gh 를 못 쓰면 null');
+  // hook 으로 기록한 Task: meta 에 branch·worktree 가 있으면 같은 조회와 캐시를 쓴다
+  const nw = mkWt('pr-native-wt', '22-native');
+  const nativeDir = path.join(store, 'pr-repo', 'pr-native-wt');
+  ps.initPlan(nativeDir, { intent: '네이티브', steps: [{ id: 'a', title: 'a' }] }, nowT);
+  const metaFile = path.join(nativeDir, 'meta.json');
+  writeFileSync(metaFile, JSON.stringify({ schema_version: 1, branch: '22-native', worktree_path: nw, repo_path: repo }));
+  const seenB = [];
+  assert.deepEqual(ps.analyze(nativeDir, { now: nowT, store, pullRequest: (_c, b) => { seenB.push(b); return prInfo(); } }).pull_request, expected);
+  assert.deepEqual(seenB, ['22-native']);
+  assert.deepEqual(ps.analyze(nativeDir, { now: new Date(nowT.getTime() + 1000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request, expected, '1분 안에는 캐시');
+  const { branch: _b, ...noBranch } = JSON.parse(readFileSync(metaFile, 'utf8'));
+  writeFileSync(metaFile, JSON.stringify(noBranch));
+  assert.equal(ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => { throw new Error('조회하면 안 된다'); } }).pull_request, null, 'branch 가 없으면 조회하지 않고 null');
+  // 조회 실패(gh 비정상 종료)도 1분 기억한다: 5번 분석해도 조회는 1번, 마지막 성공 값은 유지, 1분 뒤에 다시 시도
+  const metaOf = (extra) => writeFileSync(metaFile, JSON.stringify({ schema_version: 1, branch: '22-native', worktree_path: nw, repo_path: repo, ...extra }));
+  metaOf({});
+  rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+  let okCalls = 0;
+  ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => { okCalls++; return prInfo(); } });
+  let failCalls = 0;
+  const failing = () => { failCalls++; return undefined; };
+  const later = (ms) => new Date(nowT.getTime() + ms);
+  let kept = null;
+  for (const ms of [61000, 62000, 63000, 64000, 65000]) kept = ps.analyze(nativeDir, { now: later(ms), store, pullRequest: failing }).pull_request;
+  assert.equal(failCalls, 1, '실패한 조회는 1분 동안 다시 하지 않는다');
+  assert.deepEqual(kept, expected, '실패해도 마지막 성공 값을 유지한다');
+  ps.analyze(nativeDir, { now: later(61000 + 59000), store, pullRequest: failing });
+  assert.equal(failCalls, 1);
+  ps.analyze(nativeDir, { now: later(61000 + 61000), store, pullRequest: failing });
+  assert.equal(failCalls, 2, '1분이 지나면 다시 조회한다');
+  // 한 번도 성공하지 못한 기록도 같다(null, pr_known 아님)
+  rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+  failCalls = 0;
+  for (let i = 0; i < 5; i++) assert.equal(ps.analyze(nativeDir, { now: later(200000 + i * 1000), store, pullRequest: failing }).pull_request, null);
+  assert.equal(failCalls, 1);
+  // 조회 위치가 바뀌면(worktree 가 사라짐) 실패 기억을 쓰지 않는다
+  failCalls = 0;
+  metaOf({ worktree_path: path.join(temporary, 'pr-gone') });
+  ps.analyze(nativeDir, { now: later(205000), store, pullRequest: failing });
+  assert.equal(failCalls, 1, '다른 조회 위치는 다시 조회한다');
+  metaOf({});
+
+  // state 가 OPEN·CLOSED·MERGED 가 아니거나 createdAt 이 없는 응답은 PR 없음(null)
+  for (const bad of [{ number: 5, state: 'DRAFT', createdAt: nowT.toISOString() }, { number: 5, state: 'OPEN' }]) {
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    assert.equal(ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => bad }).pull_request, null);
+  }
+  // 쓸 수 없는 응답은 조회 실패로 본다: 직전 성공 값을 지우지 않는다
+  rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+  ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+  const badResp = ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => ({ number: 5, state: 'DRAFT', createdAt: nowT.toISOString() }) });
+  assert.deepEqual(badResp.pull_request, expected, '잘못된 응답이어도 마지막 성공 값');
+  assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr.number, 21, '캐시의 성공 값을 덮어쓰지 않는다');
+  // TUI 의 이슈 번호는 /issues/N 만(pull 주소는 이슈가 아니다)
+  {
+    const tuiMod = await import('./lib/plan-status-tui.mjs');
+    const mkRow = (url) => ({ ...ps.listTasks(store, { now: later(400000), pullRequest: () => undefined }).find((x) => x.key === key), task: { issue_url: url }, pull_request: null });
+    const draw = (url) => tuiMod.render([mkRow(url)], tuiMod.initState({ mode: 'table' }), { width: 140, height: 20, color: false, now: later(400000) }).join('\n');
+    assert.match(draw('https://example.invalid/o/r/issues/12'), /pr-imp-wt\s+#12/);
+    assert.doesNotMatch(draw('https://example.invalid/o/r/pull/12'), /#12/);
+    assert.doesNotMatch(draw('https://www.notion.so/ws/Task-abc123def456'), /pr-imp-wt\s+#/);
+    // 2라운드 리뷰: 80열에서도 이름을 먼저 줄이고 '#이슈 PR #N' 은 남긴다
+    const narrow = tuiMod.render([{ ...mkRow('https://example.invalid/o/r/issues/12'), pull_request: { number: 21, state: 'OPEN', url: null } }], tuiMod.initState({ mode: 'table' }), { width: 80, height: 20, color: false, now: later(400000) }).join('\n');
+    assert.match(narrow, /▾ pr-i… PR #21 /, narrow);
+    const wider = tuiMod.render([{ ...mkRow('https://example.invalid/o/r/issues/12'), pull_request: { number: 21, state: 'OPEN', url: null } }], tuiMod.initState({ mode: 'table' }), { width: 100, height: 20, color: false, now: later(400000) }).join('\n');
+    assert.match(wider, /▾ pr-imp…  #12 PR #21 /, wider);
+  }
+  // url 이 없는 예전 캐시는 url: null
+  writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: '22-native', at: nowT.toISOString(), pr: { number: 9, state: 'MERGED', createdAt: nowT.toISOString() } }));
+  assert.deepEqual(ps.analyze(nativeDir, { now: later(1000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request, { number: 9, state: 'MERGED', url: null });
+
+  // 리뷰 지적: 같은 경로를 다른 저장소가 다시 쓰면 그 저장소에서 조회하지 않고 기록된 메인 체크아웃에서 조회한다
+  {
+    const other = path.join(temporary, 'pr-other-repo');
+    mkdirSync(other);
+    git(other, 'init', '-q', '-b', '22-native');
+    git(other, 'config', 'user.email', 't@example.invalid'); git(other, 'config', 'user.name', 't'); git(other, 'config', 'commit.gpgsign', 'false');
+    writeFileSync(path.join(other, 'f'), 'x'); git(other, 'add', '.'); git(other, 'commit', '-qm', 'init');
+    metaOf({ worktree_path: other });
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    const cwds = [];
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: (c) => { cwds.push(c); return prInfo(); } });
+    assert.deepEqual(cwds, [repo], '다른 저장소의 worktree 가 아니라 메인 체크아웃에서 조회한다');
+    // 메인 체크아웃도 없으면 조회하지 않는다
+    metaOf({ worktree_path: other, repo_path: path.join(temporary, 'pr-no-repo') });
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    assert.equal(ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => { throw new Error('조회하면 안 된다'); } }).pull_request, null);
+    // 가져온 기록도 같다: 같은 브랜치 이름이어도 다른 저장소의 worktree 는 이 기록의 것이 아니다
+    git(other, 'checkout', '-q', '-b', '21-imp');
+    const impMetaFile = path.join(store, key, 'meta.json');
+    const impMeta = JSON.parse(readFileSync(impMetaFile, 'utf8'));
+    writeFileSync(impMetaFile, JSON.stringify({ ...impMeta, worktree_path: other }));
+    rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+    const impCwds = [];
+    const impInfo = ps.analyze(path.join(store, key), { now: later(1), store, pullRequest: (c) => { impCwds.push(c); return prInfo(); } });
+    assert.equal(impInfo.alive, false);
+    assert.deepEqual(impCwds, [impMeta.repo_path]);
+    writeFileSync(impMetaFile, JSON.stringify(impMeta));
+    metaOf({});
+  }
+  // 리뷰 지적: 조회 실패를 쓰기 직전에 다시 읽어, 그 사이 다른 프로세스가 쓴 새 성공 값을 덮지 않는다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    rmSync(cacheFile, { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    const newer = { number: 23, state: 'OPEN', url: 'https://example.invalid/o/r/pull/23', createdAt: nowT.toISOString() };
+    const racing = () => { writeFileSync(cacheFile, JSON.stringify({ branch: '22-native', at: later(61000).toISOString(), pr: newer })); return undefined; };
+    assert.equal(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: racing }).pull_request.number, 23, '다른 프로세스의 새 성공 값을 쓴다');
+    const saved = JSON.parse(readFileSync(cacheFile, 'utf8'));
+    assert.equal(saved.pr.number, 23); assert.equal(saved.at, later(61000).toISOString()); assert.ok(saved.failed_at, '실패도 기록한다');
+    assert.equal(ps.analyze(nativeDir, { now: later(62000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request.number, 23);
+  }
+  // 리뷰 지적: 번호·생성 시각이 잘못된 응답은 조회 실패로 보고 직전 성공 값을 지우지 않는다
+  for (const bad of [{ state: 'OPEN', createdAt: nowT.toISOString() }, { number: 0, state: 'OPEN', createdAt: nowT.toISOString() }, { number: '5', state: 'OPEN', createdAt: nowT.toISOString() }, { number: 5, state: 'OPEN', createdAt: null }, { number: 5, state: 'OPEN', createdAt: 'x' }, 'PR', 5]) {
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    assert.deepEqual(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => bad }).pull_request, expected, JSON.stringify(bad));
+    assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr.number, 21, '성공 캐시를 바꾸지 않는다: ' + JSON.stringify(bad));
+  }
+  // 리뷰 지적: 조회를 실행하지 않은 Task(전역 대기·시간 상한)는 실패로 기억하지 않아 다음 조회(다른 프로세스 포함)가 바로 조회한다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    rmSync(cacheFile, { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    assert.deepEqual(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => imp.PR_SKIPPED }).pull_request, expected);
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).failed_at, undefined, '생략한 조회는 failed_at 을 남기지 않는다');
+    let calls = 0;
+    const counting = () => { calls++; return prInfo(); };
+    // 목록 한 번의 조회 시간 상한이 이미 지났으면 조회하지 않고 실패로도 기억하지 않는다
+    ps.listTasks(store, { now: later(62000), pullRequest: counting, deadline: Date.now() - 1 });
+    assert.equal(calls, 0, '시간 상한을 넘기면 조회하지 않는다');
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).failed_at, undefined);
+    ps.analyze(nativeDir, { now: later(62000), store, pullRequest: counting });
+    assert.equal(calls, 1, '생략 뒤에는 바로 조회한다');
+    // prune 은 hook 으로 기록한 Task 의 PR 을 조회하지 않는다
+    rmSync(cacheFile, { force: true });
+    const branches = [];
+    ps.prune(store, { now: later(500000), pullRequest: (_c, b) => { branches.push(b); return null; } });
+    assert.equal(branches.includes('22-native'), false, 'prune 은 hook Task 의 PR 을 조회하지 않는다');
+  }
+
+  // 2라운드 리뷰: 오래된 성공 기록이 더 새로운 성공 기록을 덮지 않는다(다른 프로세스가 방금 쓴 값)
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    const newer = { number: 23, state: 'OPEN', url: 'https://example.invalid/o/r/pull/23', createdAt: nowT.toISOString() };
+    writeFileSync(cacheFile, JSON.stringify({ branch: '22-native', at: later(70000).toISOString(), pr: newer }));
+    assert.equal(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: prInfo }).pull_request.number, 23, '더 새로운 성공 값을 쓴다');
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).at, later(70000).toISOString(), '더 새로운 성공 기록을 덮지 않는다');
+    // 다른 프로세스가 잠금을 쥐고 있으면 기다리다 쓰지 않는다(덮어쓰기 없음)
+    const lock = cacheFile + '.lock';
+    rmSync(cacheFile, { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    const before = readFileSync(cacheFile, 'utf8');
+    writeFileSync(lock, '');
+    ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => undefined });
+    assert.equal(readFileSync(cacheFile, 'utf8'), before, '잠금을 얻지 못하면 쓰지 않는다');
+    assert.ok(existsSync(lock), '다른 프로세스의 잠금은 지우지 않는다');
+    // 오래된(남은) 잠금은 지우고 쓴다
+    utimesSync(lock, new Date(Date.now() - 10000), new Date(Date.now() - 10000));
+    ps.analyze(nativeDir, { now: later(62000), store, pullRequest: () => undefined });
+    const saved = JSON.parse(readFileSync(cacheFile, 'utf8'));
+    assert.ok(saved.failed_at, '남은 잠금을 지운 뒤 실패를 기록한다'); assert.equal(saved.pr.number, 21);
+    assert.equal(existsSync(lock), false);
+  }
+  // 2라운드 리뷰: worktree 경로가 다른 저장소로 바뀌면 Git 공용 디렉터리 메모(5초)가 남아 있어도 그 경로에서 조회하지 않는다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    rmSync(cacheFile, { force: true });
+    const cwds = [];
+    const recording = (c) => { cwds.push(c); return prInfo(); };
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: recording });
+    assert.deepEqual(cwds, [nw], '같은 저장소의 worktree 에서 조회한다');
+    const moved = nw + '-moved';
+    renameSync(nw, moved);
+    try {
+      mkdirSync(nw);
+      git(nw, 'init', '-q', '-b', '22-native');
+      cwds.length = 0;
+      const r = ps.analyze(nativeDir, { now: later(61000), store, pullRequest: recording });
+      assert.deepEqual(cwds, [], '메모 대신 조회 직전에 다시 확인해 다른 저장소에서 조회하지 않는다');
+      assert.deepEqual(r.pull_request, expected, '조회를 생략하면 마지막 성공 값');
+      assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).failed_at, undefined, '생략은 실패로 기억하지 않는다');
+      ps.analyze(nativeDir, { now: later(62000), store, pullRequest: recording });
+      assert.deepEqual(cwds, [repo], '다음 조회는 메인 체크아웃에서 한다');
+    } finally {
+      rmSync(nw, { recursive: true, force: true });
+      renameSync(moved, nw);
+    }
+  }
+  // 2라운드 리뷰: 조회 건수 상한이 있으면 PR 을 가장 오래전에 확인한 기록부터 조회해 뒤쪽 기록도 차례가 온다
+  {
+    const base1 = later(1000000);
+    const impDir = path.join(store, key);
+    writeFileSync(path.join(impDir, 'pr-cache.json'), JSON.stringify({ branch: '21-imp', at: new Date(base1.getTime() - 120000).toISOString(), pr: null }));
+    writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: '22-native', at: new Date(base1.getTime() - 180000).toISOString(), pr: null }));
+    const branches = [];
+    const byOrder = (_c, b) => { branches.push(b); return prInfo(); };
+    ps.listTasks(store, { now: base1, pullRequest: byOrder, maxPrLookups: 1 });
+    assert.deepEqual(branches, ['22-native'], '한 번에 1건, 가장 오래된 기록부터');
+    ps.listTasks(store, { now: new Date(base1.getTime() + 1000), pullRequest: byOrder, maxPrLookups: 1 });
+    assert.deepEqual(branches, ['22-native', '21-imp'], '다음 목록에서 남은 기록을 조회한다');
+  }
+  // CLI: list --json·show --json 에 pull_request. 가짜 gh 가 셸 스크립트라 Windows 에서는 건너뛴다(조회 함수를 주입하는 검증은 위에서 모든 플랫폼에서 한다)
+  if (process.platform !== 'win32') {
+    const fakeBin = path.join(temporary, 'pr-fake-gh-bin');
+    const prFile = path.join(temporary, 'pr-fake-gh.json');
+    mkdirSync(fakeBin);
+    writeFileSync(path.join(fakeBin, 'gh'), '#!/bin/sh\ncat "$FAKE_GH_PR"\n', { mode: 0o755 });
+    writeFileSync(prFile, JSON.stringify([{ number: 41, state: 'OPEN', url: 'https://example.invalid/o/r/pull/41', createdAt: new Date().toISOString() }]));
+    const cliEnv = { ...process.env, PLAN_STATUS_STORE: store, FAKE_GH_PR: prFile, PATH: fakeBin + path.delimiter + path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin' };
+    const cliJson = (...args) => { const o = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: cliEnv }); assert.equal(o.status, 0, o.stderr); return JSON.parse(o.stdout); };
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+    const cliPr = { number: 41, state: 'OPEN', url: 'https://example.invalid/o/r/pull/41' };
+    const listed = cliJson('list', '--json');
+    assert.deepEqual(listed.find((x) => x.key === 'pr-repo/pr-native-wt').pull_request, cliPr);
+    assert.deepEqual(listed.find((x) => x.key === key).pull_request, cliPr);
+    assert.deepEqual(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, cliPr);
+    // 리뷰 지적: 배열이 아닌 응답({})은 조회 실패로 보고 직전 성공 값을 지키고, 빈 배열만 PR 없음이다
+    const expire = () => { const c = JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')); writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: c.branch, at: new Date(Date.now() - 61000).toISOString(), pr: c.pr })); };
+    expire();
+    writeFileSync(prFile, '{}');
+    assert.deepEqual(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, cliPr, '{} 는 PR 없음이 아니다');
+    assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr.number, 41);
+    expire();
+    writeFileSync(prFile, '[]');
+    assert.equal(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, null, '[] 는 PR 없음');
+    assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr, null);
+    // 2라운드 리뷰: [null] 처럼 첫 항목이 PR 이 아니면 조회 실패로 보고 직전 성공 값을 지키고, 실패로 1분 기억한다
+    writeFileSync(prFile, JSON.stringify([{ number: 41, state: 'OPEN', url: 'https://example.invalid/o/r/pull/41', createdAt: new Date().toISOString() }]));
+    expire();
+    assert.deepEqual(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, cliPr);
+    expire();
+    writeFileSync(prFile, '[null]');
+    assert.deepEqual(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, cliPr, '[null] 은 PR 없음이 아니다');
+    assert.deepEqual(cliJson('list', '--json').find((x) => x.key === 'pr-repo/pr-native-wt').pull_request, cliPr);
+    const afterNull = JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8'));
+    assert.equal(afterNull.pr.number, 41); assert.ok(afterNull.failed_at);
+  }
+
+  // 3라운드 리뷰: 조회 위치가 없는 Task 는 조회 한도를 쓰지 않고, gh 를 실행하지 않은 조회(PR_SKIPPED)는 한도를 돌려준다
+  {
+    const base2 = later(2000000);
+    const impDir = path.join(store, key);
+    const noLocDir = path.join(store, 'pr-repo', 'pr-noloc-wt');
+    ps.initPlan(noLocDir, { intent: '조회 위치 없음', steps: [{ id: 'a', title: 'a' }] }, nowT);
+    writeFileSync(path.join(noLocDir, 'meta.json'), JSON.stringify({ schema_version: 1, branch: '23-noloc', worktree_path: path.join(temporary, 'pr-gone-wt'), repo_path: path.join(temporary, 'pr-gone-repo') }));
+    try {
+      writeFileSync(path.join(impDir, 'pr-cache.json'), JSON.stringify({ branch: '21-imp', at: new Date(base2.getTime() - 120000).toISOString(), pr: null }));
+      writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: '22-native', at: new Date(base2.getTime() - 180000).toISOString(), pr: null }));
+      const branches = [];
+      ps.listTasks(store, { now: base2, pullRequest: (_c, b) => { branches.push(b); return prInfo(); }, maxPrLookups: 1 });
+      assert.deepEqual(branches, ['22-native'], '캐시 없는 조회 위치 없음 Task 가 먼저 정렬돼도 한도는 실제 조회에 쓴다');
+      const base3 = later(2500000);
+      branches.length = 0;
+      ps.listTasks(store, { now: base3, pullRequest: (_c, b) => { branches.push(b); return b === '21-imp' ? imp.PR_SKIPPED : prInfo(); }, maxPrLookups: 1 });
+      assert.deepEqual(branches, ['21-imp', '22-native'], 'gh 를 실행하지 않은 조회는 한도를 돌려준다');
+    } finally { rmSync(noLocDir, { recursive: true, force: true }); }
+  }
+  // 3라운드 리뷰: 잠금을 확인·삭제할 수 없어도(디렉터리, 끊어진 링크) 0.5초 상한 안에 쓰지 않고 돌아온다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    const lock = cacheFile + '.lock';
+    const old = new Date(Date.now() - 10000);
+    const cases = [['디렉터리', () => { mkdirSync(lock); utimesSync(lock, old, old); }]];
+    if (process.platform !== 'win32') cases.push(['끊어진 링크', () => symlinkSync(path.join(temporary, 'pr-no-such-lock-target'), lock)]);
+    let at = 3000000;
+    for (const [name, makeLock] of cases) {
+      writeFileSync(cacheFile, JSON.stringify({ branch: '22-native', at: later(at - 120000).toISOString(), pr: null }));
+      const before = readFileSync(cacheFile, 'utf8');
+      makeLock();
+      try {
+        const started = Date.now();
+        ps.analyze(nativeDir, { now: later(at), store, pullRequest: () => undefined });
+        assert.ok(Date.now() - started < 2000, name + ': 잠금 대기 상한을 지킨다');
+        assert.equal(readFileSync(cacheFile, 'utf8'), before, name + ': 잠금을 얻지 못하면 쓰지 않는다');
+      } finally { rmSync(lock, { recursive: true, force: true }); }
+      at += 100000;
+    }
+  }
+  // 3라운드 리뷰: --once·파이프 출력은 1건 제한 없이 조회하고, 대화형 TUI 는 갱신 주기마다 키 처리·다시 그리기를 합쳐 1건만 조회한다
+  {
+    const tuiMod = await import('./lib/plan-status-tui.mjs');
+    const impDir = path.join(store, key);
+    const clear = () => { rmSync(path.join(impDir, 'pr-cache.json'), { force: true }); rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true }); };
+    let calls = 0;
+    const counting = () => { calls++; return prInfo(); };
+    const listWith = (now) => (options) => ps.listTasks(store, { ...options, now, pullRequest: counting });
+    const out = [];
+    const pipeOut = { isTTY: false, columns: 120, rows: 30, write: (s) => out.push(s) };
+    clear();
+    tuiMod.runTui({ once: true, stdin: { isTTY: false }, stdout: pipeOut, listTasks: listWith(later(4000000)) });
+    assert.equal(calls, 2, '--once 는 캐시가 빈 Task 를 모두 조회한다');
+    clear(); calls = 0;
+    const handlers = {};
+    const ttyIn = { isTTY: true, setRawMode() {}, resume() {}, pause() {}, setEncoding() {}, on: (e, f) => { handlers[e] = f; }, removeListener() {} };
+    const ttyOut = { isTTY: true, columns: 120, rows: 30, write() {}, on() {}, removeListener() {} };
+    tuiMod.runTui({ stdin: ttyIn, stdout: ttyOut, listTasks: listWith(later(5000000)) });
+    try {
+      assert.equal(calls, 1, '첫 화면은 1건만 조회한다');
+      handlers.data('\x1b[B\x1b[B\x1b[A\x1b[B');
+      assert.equal(calls, 1, '같은 갱신 주기의 키 처리·다시 그리기는 새로 조회하지 않는다');
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      assert.equal(calls, 2, '다음 갱신 주기에서 남은 Task 를 조회한다');
+    } finally { handlers.data('q'); }
+  }
+
+  // TUI 의 Task 플랜 화면
+  {
+    const tuiMod = await import('./lib/plan-status-tui.mjs');
+    const plan = ps.listTasks(store, { now: later(300000), pullRequest: prInfo });
+    const st = tuiMod.initState({ mode: 'table' });
+    st.pages = [{ kind: 'task', key, cursor: 0, scroll: 0, follow: true }];
+    const screen = tuiMod.render(plan, st, { width: 140, height: 40, color: false, now: later(300000) }).join('\n');
+    assert.match(screen, /PR {5}#21 OPEN {2}https:\/\/example\.invalid\/o\/r\/pull\/21/);
+  }
+
+  // TUI 의 Task 줄
+  const tui = await import('./lib/plan-status-tui.mjs');
+  const rows = ps.listTasks(store, { now: new Date(nowT.getTime() + 120000), pullRequest: prInfo });
+  assert.match(tui.render(rows, tui.initState({ mode: 'table' }), { width: 140, height: 30, color: false, now: nowT }).join('\n'), /pr-imp-wt\s+PR #21/);
 }
 
 rmSync(temporary, { recursive: true, force: true });
