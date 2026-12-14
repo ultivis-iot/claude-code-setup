@@ -480,11 +480,12 @@ export function loadThresholds(dir) {
 // 기록 하나의 진행률·주의 필요 항목. 가져온 기록(source: imported)은 저장된 상태 대신 worktree·git·PR 에서 그때그때 추정한다.
 // PR 은 캐시(pr-cache.json)만 읽고 gh 를 부르지 않는다. 조회는 refreshPullRequests(CLI)·createPrLookups(TUI)가 따로 한다.
 // (options.store: PR 캐시를 쓸 중앙 저장소, options.nativePr: false 면 hook 으로 기록한 Task 의 PR 은 보지 않는다(pull_request: null),
-//  options.freshPrOnly: 가져온 기록의 pr_known 을 만료 전(1분) 성공 캐시일 때만 true 로 본다(prune). 캐시는 now 기준으로 매번 다시 판정한다)
-export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), nativePr = true, freshPrOnly = false } = {}) {
+//  options.freshPrOnly: 가져온 기록의 pr_known 을 만료 전(1분) 성공 캐시일 때만 true 로 본다(prune). 캐시는 now 기준으로 매번 다시 판정한다,
+//  options.memo: false 면 가져온 기록의 추정 메모(5초)를 쓰지 않고 worktree·git 을 다시 읽는다(prune))
+export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), nativePr = true, freshPrOnly = false, memo = true } = {}) {
   const meta = readJson(path.join(dir, 'meta.json')) || {};
   if (meta.source === 'imported') {
-    const derived = deriveImported(dir, meta, { now, store });
+    const derived = deriveImported(dir, meta, { now, store, memo });
     // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
     const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
     // 예전 형식(가져올 때 Plan·상태를 저장하던 때)의 기록은 worktree 를 더 읽을 수 없고 PR 도 병합되지 않았으면 저장된 Plan·상태를 보여 준다.
@@ -533,19 +534,21 @@ function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
 // ---- 정리 ----
 // 끝난(또는 worktree 가 지워진 채 멈춘) Task 기록 중 마지막 활동이 days 일보다 오래된 것을 고른다. apply 일 때만 지운다.
 // hook 으로 기록한 Task 는 저장된 상태로만 고르므로 PR 을 조회하지 않는다. 가져온 기록은 종료 여부가 PR 병합에서 나오므로 그 PR 만 조회하고(상한 10초),
-// 이번 조회 결과나 만료 전(now 기준 1분) 캐시가 있을 때만 고른다. 조회 실패·상한 때문에 만료된 캐시만 있으면 병합 여부가 바뀌었을 수 있어 고르지 않는다.
+// 이번 조회 결과나 만료 전(판정 시각 기준 1분) 캐시가 있을 때만 고른다. 조회 실패·상한 때문에 만료된 캐시만 있으면 병합 여부가 바뀌었을 수 있어 고르지 않는다.
+// 조회를 기다리는 동안 활동·캐시가 바뀔 수 있어, 조회가 끝난 뒤 판정 시각(now 를 주입하지 않았으면 그때의 현재 시각)을 다시 잡고 추정 메모 없이 다시 읽어 고른다.
 // 인자 검사는 바로 던지고, 결과는 Promise 로 돌려준다.
-export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date(), pullRequest } = {}) {
+export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now, pullRequest } = {}) {
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
   return pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest });
 }
 async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest }) {
-  await refreshPullRequests(prTargets(store, { now, nativePr: false }), refreshOptions(store, now, pullRequest));
-  const picked = listTasks(store, { now, nativePr: false, freshPrOnly: true }).filter((t) => {
+  await refreshPullRequests(prTargets(store, { now: now || new Date(), nativePr: false }), refreshOptions(store, now, pullRequest));
+  const at = now || new Date();
+  const picked = listTasks(store, { now: at, nativePr: false, freshPrOnly: true, memo: false }).filter((t) => {
     if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
-    return last && (now - new Date(last)) / 86400000 > days;
+    return last && (at - new Date(last)) / 86400000 > days;
   });
   if (apply) for (const t of picked) {
     if (!isInsideStore(t.dir, store)) fail(t.dir + ' 이(가) 중앙 저장소 밖이라 지우지 않았습니다');
@@ -581,9 +584,9 @@ export function listTasks(store = storeRoot(), options = {}) {
 function refreshOptions(store, now, pullRequest) {
   return { store, ...(now ? { now, clock: () => 0 } : {}), ...(pullRequest ? { pullRequest } : {}) };
 }
-// PR 조회 대상 목록(gh 는 부르지 않음). options.nativePr: false 면 가져온 기록만
+// PR 조회 대상 목록(gh 는 부르지 않음). 목록에 나오는 기록만 넣는다: 가져온 기록, Plan 이 있는 hook 기록(link 만 한 기록은 빠짐). options.nativePr: false 면 가져온 기록만
 export function prTargets(store = storeRoot(), { now = new Date(), nativePr = true } = {}) {
-  return recordEntries(store).map(({ dir }) => prTargetOf(dir, { now })).filter((t) => t && (nativePr || t.fallback === false));
+  return recordEntries(store).map(({ dir }) => prTargetOf(dir, { now })).filter((t) => t && (t.fallback === false || (nativePr && !!currentPlan(t.dir))));
 }
 // CLI 용: PR 을 비동기로 병렬 조회해(전체 상한 10초) 캐시를 갱신한 뒤 목록·분석 결과를 돌려준다
 export async function listTasksAsync(store = storeRoot(), { pullRequest, ...options } = {}) {

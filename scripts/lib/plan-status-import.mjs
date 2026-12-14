@@ -70,8 +70,20 @@ export function ghPullRequest(cwd, branch, { signal } = {}) {
 }
 
 // 등록: 기록 디렉터리에 meta.json 만 쓴다. 다시 실행하면 등록 정보만 갱신한다.
-// 등록한 기록의 PR 은 비동기로 조회한 뒤(상한 10초) 단계 이름을 돌려준다. 그래서 Promise 를 돌려준다.
-export async function importWorktree(worktree, { store = ps.storeRoot(), now = new Date(), pullRequest = ghPullRequest } = {}) {
+// 등록한 기록의 PR 은 비동기로 조회한 뒤(상한 10초) 단계 이름을 돌려준다. 그래서 Promise 를 돌려준다. 실패하면 거부된다.
+export async function importWorktree(worktree, options = {}) {
+  const [r] = await importWorktrees([worktree], options);
+  if (r.error) throw r.error;
+  return r;
+}
+// 여러 경로를 차례로 등록하고, 등록한 기록의 PR 은 한 번의 refreshPullRequests(동시 4건, 전체 상한 10초)로 함께 조회한다.
+// 결과는 입력 순서대로 { worktree, key, phase } | { worktree, key?, skipped } | { worktree, error }
+export async function importWorktrees(worktrees, { store = ps.storeRoot(), now = new Date(), pullRequest = ghPullRequest } = {}) {
+  const results = worktrees.map((w) => { try { return registerWorktree(w, { store, now }); } catch (error) { return { worktree: w, error }; } });
+  await refreshPullRequests(results.filter((r) => r.dir).map((r) => prTargetOf(r.dir, { now })), { now, store, pullRequest });
+  return results.map(({ dir, ...r }) => (dir ? { ...r, phase: ps.analyze(dir, { now, store }).phase } : r));
+}
+function registerWorktree(worktree, { store, now }) {
   worktree = fs.realpathSync(worktree);
   const { repoPath, key } = ps.resolveKey(worktree);
   if (fs.realpathSync(repoPath) === worktree) return { worktree, skipped: '메인 체크아웃(또는 git worktree 가 아닌 곳)' };
@@ -84,15 +96,15 @@ export async function importWorktree(worktree, { store = ps.storeRoot(), now = n
   if (fs.existsSync(dir) && !ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
   // 다른 브랜치·다른 worktree 의 기록이면 오류로 멈춘다(registerImported)
   if (!ps.registerImported(dir, { repoPath, worktree, branch: ps.currentBranch(worktree), now })) return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
-  await refreshPullRequests([prTargetOf(dir, { now })], { now, store, pullRequest });
-  return { worktree, key, phase: ps.analyze(dir, { now, store }).phase };
+  return { worktree, key, dir };
 }
 
 // ---- PR 조회 결과 캐시 ----
 // 기록 디렉터리의 pr-cache.json 에 Task(기록) 하나의 결과를 둔다: { branch, at, pr, failed_at, failed_cwd }.
 // 성공 결과는 1분 유효하고, 조회하지 못하면(undefined·예외·쓸 수 없는 응답) failed_at 으로 1분 기억해 그동안 다시 조회하지 않으며 마지막 성공 값은 지우지 않는다.
 // 쓰기는 임시 파일 + rename 으로 원자적으로 하고, 쓰기 직전에 파일을 다시 읽어 더 새로운 성공(at)·실패(failed_at)를 남기는 쪽으로 병합한다(잠금 없음).
-// 중앙 저장소 밖의 기록 디렉터리는 파일에 쓰지 않고 이 프로세스의 메모리에만 둔다.
+// 중앙 저장소 밖의 기록 디렉터리는 파일에 쓰지 않고 이 프로세스의 메모리에만 둔다. 중앙 저장소 안이라도 파일 쓰기(임시 파일·rename)에 실패하면 이번 결과를 메모리에 둔다.
+// 읽을 때는 파일과 메모리 중 확인 시각(성공·실패 중 늦은 것)이 더 새로운 쪽을 쓴다.
 const PR_STATES = ['OPEN', 'CLOSED', 'MERGED'];
 // 캐시에 둘 수 있는 PR: 양의 정수 번호, 알려진 상태, 유효한 생성 시각 문자열
 function usablePullRequest(pr) {
@@ -117,21 +129,23 @@ function mergeFailure(latest, { branch, failedAt, cwd }) {
   if (sameBranch && newerThan(latest.failed_at, failedAt)) return null;
   return { branch, ...(successOf(latest, branch) || {}), failed_at: failedAt, failed_cwd: cwd };
 }
-const memoryCache = new Map(); // 중앙 저장소 밖 기록 디렉터리의 캐시(이 프로세스 안에서만)
+const memoryCache = new Map(); // 중앙 저장소 밖 기록, 또는 파일에 쓰지 못한 결과(이 프로세스 안에서만)
 const cacheFile = (dir) => path.join(dir, 'pr-cache.json');
 function readCache(dir) {
   const c = readJson(cacheFile(dir));
-  return c && typeof c === 'object' ? c : memoryCache.get(dir) || null;
+  const file = c && typeof c === 'object' ? c : null;
+  const mem = memoryCache.get(dir) || null;
+  if (!file || !mem) return file || mem;
+  return prCheckedAt(dir, mem) >= prCheckedAt(dir, file) ? mem : file;
 }
 function writeCache(dir, store, merge) {
-  const inside = ps.isInsideStore(dir, store);
-  const next = merge(inside ? readJson(cacheFile(dir)) : memoryCache.get(dir) || null);
+  const next = merge(readCache(dir));
   if (!next) return;
-  if (!inside) { memoryCache.set(dir, next); return; }
+  if (!ps.isInsideStore(dir, store)) { memoryCache.set(dir, next); return; }
   const file = cacheFile(dir);
   const temp = file + '.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2) + '.tmp';
-  try { fs.writeFileSync(temp, JSON.stringify(next) + '\n'); fs.renameSync(temp, file); }
-  catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
+  try { fs.writeFileSync(temp, JSON.stringify(next) + '\n'); fs.renameSync(temp, file); memoryCache.delete(dir); }
+  catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } memoryCache.set(dir, next); }
 }
 // 기록의 마지막 PR 확인 시각(성공·실패 중 늦은 것, ms). 없으면 0. 오래된 Task 부터 조회하는 데 쓴다
 export function prCheckedAt(dir, cached = readCache(dir)) {
@@ -183,21 +197,24 @@ export async function lookupPullRequest(t, { now = new Date(), store = ps.storeR
 }
 // 백그라운드 PR 조회기. 동시 실행은 concurrency 건, 같은 기록(dir)은 진행 중·대기 중 조회가 하나만 있다.
 // schedule 은 조회할 차례인 대상만 확인 시각이 오래된 순서로 줄에 넣고 바로 돌아온다(기다리지 않음). 조회가 끝날 때마다 onSettled 를 부른다.
+// 줄에서 기다린 시간은 기록 시각에 넣는다: 조회는 넣은 시각(now) + 대기 시간에 시작한 것으로 보고, 실행하지 않은 대상의 30초 기억도 실제로 끝난 시각부터 센다(clock 기준).
 // idle() 은 줄과 진행 중 조회가 모두 끝나면 풀리는 Promise, close() 는 줄을 비우고 진행 중 조회를 중단한다.
-export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRequest, concurrency = 2, onSettled, clock } = {}) {
+export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRequest, concurrency = 2, onSettled, clock = Date.now } = {}) {
   const controller = new AbortController();
   const skipped = new Map(); // dir -> 이 시각(ms)까지 다시 넣지 않음. 파일에 쓰지 않는다
   const queue = []; const pending = new Set(); let running = 0; let waiters = [];
   const wake = () => { if (!running && !queue.length) { const w = waiters; waiters = []; w.forEach((f) => f()); } };
   const pump = () => {
     while (running < concurrency && queue.length && !controller.signal.aborted) {
-      const { target, now } = queue.shift();
+      const { target, now, queuedAt } = queue.shift();
       running++;
-      lookupPullRequest(target, { now, store, pullRequest, signal: controller.signal, ...(clock ? { clock } : {}) })
+      const startedAt = clock();
+      const startNow = new Date(now.getTime() + Math.max(0, startedAt - queuedAt));
+      lookupPullRequest(target, { now: startNow, store, pullRequest, signal: controller.signal, clock })
         .catch(() => false)
         .then((done) => {
           if (controller.signal.aborted) return;
-          if (!done) skipped.set(target.dir, now.getTime() + PR_SKIP_MEMO_MS);
+          if (!done) skipped.set(target.dir, startNow.getTime() + Math.max(0, clock() - startedAt) + PR_SKIP_MEMO_MS);
           onSettled?.(target, done);
         })
         .finally(() => { running--; pending.delete(target.dir); pump(); wake(); });
@@ -213,7 +230,8 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
         if (prDue(t, now, cached)) due.push({ t, checked: prCheckedAt(t.dir, cached) });
       }
       due.sort((a, b) => a.checked - b.checked);
-      for (const { t } of due) { pending.add(t.dir); queue.push({ target: t, now }); }
+      const queuedAt = clock();
+      for (const { t } of due) { pending.add(t.dir); queue.push({ target: t, now, queuedAt }); }
       pump();
       return due.length;
     },
@@ -224,7 +242,7 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
 }
 // CLI 용: 대상들을 병렬로 조회하고 모두 끝나거나 전체 상한(10초)이 지나면 돌아온다. 상한이 지나면 남은 조회는 중단한다(실패로 기억하지 않음)
 export async function refreshPullRequests(targets, { store = ps.storeRoot(), pullRequest = ghPullRequest, now = new Date(), concurrency = CLI_PR_CONCURRENCY, limitMs = PR_REFRESH_LIMIT_MS, clock } = {}) {
-  const lookups = createPrLookups({ store, pullRequest, concurrency, clock });
+  const lookups = createPrLookups({ store, pullRequest, concurrency, ...(clock ? { clock } : {}) });
   if (!lookups.schedule(targets.filter(Boolean), now)) return;
   let timer;
   await Promise.race([lookups.idle(), new Promise((resolve) => { timer = setTimeout(resolve, limitMs); })]);
@@ -273,10 +291,19 @@ function sameRepo(a, b) {
   const common = gitCommonDir(a);
   return !!common && common === gitCommonDir(b);
 }
-// PR 조회 직전의 비교: 메모 없이 비동기로 다시 확인한다
+// PR 조회 직전의 비교: 메모 없이 비동기로 다시 확인한다. 시간 초과·중단은 SIGKILL 로 끊는다(SIGTERM 을 무시하는 git 래퍼가 조회 슬롯과 프로세스 종료를 막지 않게)
+// execFile 의 signal 중단은 killSignal 을 따르지 않고 SIGTERM 을 보내므로, 중단은 직접 SIGKILL 로 처리한다
 const gitCommonDirAsync = (p, signal) => new Promise((resolve) => {
-  try { execFile('git', COMMON_ARGS, { cwd: p, encoding: 'utf8', timeout: GH_TIMEOUT_MS, signal, windowsHide: true }, (error, stdout) => resolve(error ? null : realCommon(stdout.trim()))); }
-  catch { resolve(null); }
+  if (signal?.aborted) return resolve(null);
+  let child;
+  const onAbort = () => { try { child?.kill('SIGKILL'); } catch { /* 이미 끝남 */ } };
+  try {
+    child = execFile('git', COMMON_ARGS, { cwd: p, encoding: 'utf8', timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true }, (error, stdout) => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(error || signal?.aborted ? null : realCommon(stdout.trim()));
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+  } catch { signal?.removeEventListener('abort', onAbort); resolve(null); }
 });
 async function sameRepoAsync(a, b, signal) {
   const [x, y] = await Promise.all([gitCommonDirAsync(a, signal), gitCommonDirAsync(b, signal)]);
@@ -300,17 +327,18 @@ function rememberSeen(dir, store, iso) {
 // 가져온 기록의 Plan(개정 1)·Step 상태·단계 이름을 메모리에서 만든다. 저장하지 않는다.
 // worktree 가 사라졌으면 파일·커밋은 보지 못하고, PR 은 메인 체크아웃에서 기록된 브랜치로 조회한다.
 // worktree·git 에서 읽은 사실(PR 제외)은 같은 프로세스에서 5초 기억하고, PR 은 매번 캐시(prState)에서 읽어 합친다(gh 는 부르지 않는다).
+// reuse: false 면 메모를 쓰지 않고 다시 읽는다(prune 의 판정)
 const memo = new Map();
-function factsOf(dir, meta, now) {
+function factsOf(dir, meta, now, reuse = true) {
   const memoKey = JSON.stringify(meta);
   const hit = memo.get(dir);
-  if (hit && hit.memoKey === memoKey && now - hit.at >= 0 && now - hit.at < DERIVE_MEMO_MS) return hit.value;
+  if (reuse && hit && hit.memoKey === memoKey && now - hit.at >= 0 && now - hit.at < DERIVE_MEMO_MS) return hit.value;
   const value = readFacts(dir, meta);
   memo.set(dir, { at: now, memoKey, value });
   return value;
 }
-export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot() } = {}) {
-  const facts = factsOf(dir, meta, now);
+export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot(), memo: reuse = true } = {}) {
+  const facts = factsOf(dir, meta, now, reuse);
   const lookup = facts.branch ? prState(dir, facts.branch, now) : { pr: null, known: true, fresh: true };
   return compose(dir, meta, facts, lookup, { now, store });
 }

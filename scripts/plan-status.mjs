@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ps from './lib/plan-status.mjs';
 import { runTui } from './lib/plan-status-tui.mjs';
-import { importWorktree } from './lib/plan-status-import.mjs';
+import { importWorktrees } from './lib/plan-status-import.mjs';
 
 const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트는 node <설치 루트>/scripts/plan-status.mjs)
 
@@ -172,10 +172,10 @@ export async function main(argv, io = { out: (s) => console.log(s), err: (s) => 
       }
       case 'import': {
         const targets = positional.slice(1).length ? positional.slice(1) : [process.cwd()];
+        // 등록은 경로마다 하고 PR 조회는 한 번에 병렬로(동시 4건, 전체 상한 10초)
         let failed = 0;
-        for (const target of targets) {
-          let r;
-          try { r = await importWorktree(target, { store: ps.storeRoot() }); } catch (e) { failed++; io.err(ps.clean('오류: ' + target + ': ' + e.message)); continue; }
+        for (const r of await importWorktrees(targets, { store: ps.storeRoot() })) {
+          if (r.error) { failed++; io.err(ps.clean('오류: ' + r.worktree + ': ' + r.error.message)); continue; }
           io.out(ps.clean(r.skipped ? '건너뜀  ' + r.worktree + '  (' + r.skipped + ')' : '가져옴  ' + r.key + '  ' + r.phase));
         }
         return failed ? 1 : 0;
