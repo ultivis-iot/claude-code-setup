@@ -1171,5 +1171,35 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(lt.intent, '저장된 의도'); assert.equal(lt.source, 'imported'); assert.equal(lt.alive, false);
 }
 
+// gh 가 응답하지 않으면 5초에 끊고 PR 없음으로 본다. 내용이 같고 수정 시각만 바뀐 파일은 변경으로 세지 않는다
+if (process.platform !== 'win32') {
+  const imp = await import('./lib/plan-status-import.mjs');
+  const bin = path.join(temporary, 'slow-gh-bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + savedPath;
+  const started = Date.now();
+  try { assert.equal(imp.ghPullRequest(temporary, 'x'), null); } finally { process.env.PATH = savedPath; }
+  const took = Date.now() - started;
+  assert.ok(took >= imp.GH_TIMEOUT_MS - 500 && took < imp.GH_TIMEOUT_MS + 5000, 'gh 를 5초에 끊는다: ' + took + 'ms');
+
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const store = path.join(temporary, 'r6-store');
+  const repo = path.join(temporary, 'r6-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const wt = path.join(temporary, 'r6-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', '15-touch', wt);
+  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n터치\n\n## 범위\n\n1. 하나\n');
+  imp.importWorktree(wt, { store, pullRequest: () => null });
+  const future = new Date(Date.now() + 60000);
+  utimesSync(path.join(wt, 'f'), future, future);
+  assert.match(ps.listTasks(store, { pullRequest: () => null, now: new Date(Date.now() + 10000) }).find((x) => x.key === 'r6-repo/r6-wt').phase, /Plan 작성 중/, '수정 시각만 바뀐 파일은 변경이 아니다');
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');

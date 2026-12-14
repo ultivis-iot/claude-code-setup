@@ -5,7 +5,7 @@
 ## 저장 위치
 
 - 실제 파일: `~/.local/share/plan-status/<저장소>/<worktree>/` (`PLAN_STATUS_STORE` 또는 `XDG_DATA_HOME` 으로 변경)
-- worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다. 직접 만들 때는 `plan-status link`.
+- worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다(결과 JSON 의 `plan_status_dir`). 연결에 실패해도 worktree 는 만들고, 실패 사유를 표준 오류와 결과의 `plan_status_error` 로 알린다. 사유를 해결한 뒤 `plan-status link` 로 다시 연결한다. 직접 만들 때도 `plan-status link`.
 - `link` 는 `meta.json` 에 현재 브랜치(`branch`)와 worktree 경로(`worktree_path`)를 남긴다. `link`·`import`·`init`(`--dir` 없이 worktree 에서 실행할 때)은 기록 디렉터리가 다른 작업의 것이면 기록을 옮기거나 지우지 않고 오류로 멈춘다. 같은 worktree 경로에 다른 브랜치로 새 worktree 를 만든 경우(`wt-add` 가 브랜치 번호로 같은 경로를 고르는 경우)는 `branch` 가 달라서, 같은 저장소에서 다른 부모 폴더에 같은 이름의 worktree 가 함께 있는 경우는 기록된 `worktree_path` 가 아직 있어서 멈춘다. 오류에 나온 기록 디렉터리를 다른 곳으로 옮기거나 지운 뒤(끝난 기록은 `prune`) 다시 실행한다. 기록된 worktree 가 사라졌고 브랜치가 같으면(worktree 이동) 이어 쓴다. `branch`·`worktree_path` 가 없는 기존 기록은 그대로 쓴다.
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
 - 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이거나 `tmp` 가 심볼릭 링크면 거부한다. 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없거나 중앙 저장소 밖을 가리키면 아무것도 쓰지 않고 멈춘다.

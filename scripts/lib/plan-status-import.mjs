@@ -103,8 +103,8 @@ function derive(dir, meta, { now, store, pullRequest }) {
   const baseName = text(task?.base_branch) || text(handoff?.story?.base_branch) || '';
   const base = alive && baseName && !baseName.startsWith('-') ? run('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseName + '^{commit}'], worktree) : null;
   const ahead = base ? Number(run('git', ['rev-list', '--count', base + '..HEAD'], worktree) || 0) : 0;
-  // 추적 파일 변경은 경로와 관계없이 보고(diff-index 종료 코드로 유무만), 미추적 파일은 tmp/ 아래 워크플로 산출물(Plan 문서·handoff·검증 스냅샷)을 git 경로 지정에서 뺀다
-  const dirty = alive && (exitCode('git', ['diff-index', '--quiet', 'HEAD', '--'], worktree) === 1 || !!run('git', ['ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude)tmp/'], worktree));
+  // 추적 파일 변경은 경로와 관계없이 보고(git diff 종료 코드로 유무만, stat 만 바뀐 파일은 세지 않음), 미추적 파일은 tmp/ 아래 워크플로 산출물(Plan 문서·handoff·검증 스냅샷)을 git 경로 지정에서 뺀다
+  const dirty = alive && (exitCode('git', ['diff', '--quiet', 'HEAD', '--'], worktree) === 1 || !!run('git', ['ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude)tmp/'], worktree));
 
   const steps = [{ id: 'plan', title: 'Plan 작성' }];
   const rangeIds = ranges.length ? ranges.map((_, i) => 'r' + (i + 1)) : ['impl'];
@@ -120,6 +120,9 @@ function derive(dir, meta, { now, store, pullRequest }) {
   const cwd = alive ? worktree : typeof meta.repo_path === 'string' && fs.existsSync(meta.repo_path) ? meta.repo_path : null;
   const pr = branch && cwd ? cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) : null;
   const prAt = pr ? new Date(pr.createdAt) : null;
+  // 병합 시각은 유효하고 PR 생성 이후일 때만 쓴다(리뷰 종료와 마지막 활동이 같은 값을 쓴다)
+  const mergedRaw = pr?.state === 'MERGED' ? validDate(pr.mergedAt) : null;
+  const mergedAt = mergedRaw && mergedRaw >= prAt ? mergedRaw : null;
   const snapshot = tmp('validation-snapshot.json');
   const doneAt = earliest(snapshot ? mtime(snapshot) : null, prAt);
   const firstCommit = base ? run('git', ['log', '--reverse', '--format=%cI', base + '..HEAD'], worktree)?.split('\n')[0] : null;
@@ -151,8 +154,7 @@ function derive(dir, meta, { now, store, pullRequest }) {
     else {
       tr('review', 'IN_PROGRESS', prAt); phase = 'PR #' + pr.number + ' 리뷰 반영 중';
       // 병합 시각이 비었거나 PR 생성보다 이르면 PR 생성 시각으로 본다
-      const mergedAt = validDate(pr.mergedAt);
-      if (pr.state === 'MERGED') { tr('review', 'DONE', mergedAt && mergedAt >= prAt ? mergedAt : prAt); phase = 'PR #' + pr.number + ' 병합됨'; }
+      if (pr.state === 'MERGED') { tr('review', 'DONE', mergedAt || prAt); phase = 'PR #' + pr.number + ' 병합됨'; }
     }
   }
   const story = text(handoff?.story?.title);
@@ -166,7 +168,7 @@ function derive(dir, meta, { now, store, pullRequest }) {
   };
   // 마지막 활동 시각: 관찰한 파일 수정·커밋·PR 생성·병합 시각 중 가장 늦은 것(prune 이 등록 시각 대신 쓴다)
   const lastCommit = alive ? validDate(run('git', ['log', '-1', '--format=%cI'], worktree)) : null;
-  const observed = [planDoc ? mtime(planDoc) : null, snapshot ? mtime(snapshot) : null, handoffMd ? mtime(handoffMd) : null, lastCommit, prAt, pr?.state === 'MERGED' ? validDate(pr.mergedAt) : null].filter((d) => d && Number.isFinite(d.getTime()) && d <= now);
+  const observed = [planDoc ? mtime(planDoc) : null, snapshot ? mtime(snapshot) : null, handoffMd ? mtime(handoffMd) : null, lastCommit, prAt, mergedAt].filter((d) => d && Number.isFinite(d.getTime()) && d <= now);
   const lastEvent = observed.length ? new Date(Math.max(...observed.map((d) => d.getTime()))).toISOString() : null;
   return { plan, merged, phase, alive, lastEvent };
 }

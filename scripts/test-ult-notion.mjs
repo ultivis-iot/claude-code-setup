@@ -602,6 +602,16 @@ try {
     const wn = flowRun(["wt-add", "--branch", "feat/env-903"]);
     const unset = spawnSync("git", ["-C", we.json.worktree, "config", "branch.feat/env-903.gh-merge-base"], { encoding: "utf8" }).stdout.trim();
     check("wt-add 재사용: base 설정이 없으면 기본 base 를 알려주되 설정은 쓰지 않는다", wn.code === 0 && !!wn.json?.base && unset === "", wn.all);
+    // plan-status 연결이 실패해도 worktree 는 돌려주고, 실패 사유를 plan_status_error 와 stderr 로 알린다
+    check("wt-add: plan-status 기록 디렉터리를 연결한다", !!wn.json?.plan_status_dir, wn.all);
+    if (wn.json?.plan_status_dir) {
+      const metaFile = join(wn.json.plan_status_dir, "meta.json");
+      const meta = JSON.parse(readFileSync(metaFile, "utf8"));
+      writeFileSync(metaFile, JSON.stringify({ ...meta, branch: "feat/other-999" }));
+      const wf = flowRun(["wt-add", "--branch", "feat/env-903"]);
+      check("wt-add: 연결 실패 사유를 plan_status_error 와 stderr 로 알린다", wf.code === 0 && wf.json?.worktree === we.json.worktree && wf.json?.plan_status_dir === "" && /다른 브랜치\(feat\/other-999\)/.test(wf.json?.plan_status_error || "") && /plan-status 연결 실패/.test(wf.all), wf.all);
+      writeFileSync(metaFile, JSON.stringify(meta));
+    }
     // story-eval: Notion 상태가 완료인 Task 는 선행 Task 가 끝나지 않았어도 Done
     const se = flowRun(["story-eval", "--out-dir", join(ROOT, "story-eval"), "--input", JSON.stringify({ source: "notion", story: { title: "S" }, tasks: [{ notion_task_id: "t1", name: "완료된 Task", status: "완료", issue_url: "", parent_task_ids: ["p1"], parents: [] }] })]);
     const seTasks = JSON.parse(readFileSync(join(ROOT, "story-eval", "summary.json"), "utf8")).tasks;
