@@ -66,9 +66,22 @@ export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest })
   const sameBranch = cached && cached.branch === branch;
   const age = cached && typeof cached.at === 'string' ? now - new Date(cached.at) : NaN;
   if (sameBranch && age >= 0 && age < PR_CACHE_MS) return { pr: cached.pr || null, known: true };
+  // 마지막 성공 결과(있으면)와 확인 여부. 조회가 실패하면 이 값을 쓴다
+  const last = () => (sameBranch && typeof cached.at === 'string' ? { pr: cached.pr || null, known: true } : { pr: null, known: false });
+  // 조회 실패도 브랜치·조회 위치별로 1분 기억해 gh 가 계속 실패해도(remote 없음·인증 만료) TUI 갱신마다 다시 부르지 않는다
+  const failedAge = sameBranch && cached.failed_cwd === cwd && typeof cached.failed_at === 'string' ? now - new Date(cached.failed_at) : NaN;
+  if (failedAge >= 0 && failedAge < PR_CACHE_MS) return last();
   let pr;
   try { pr = pullRequest(cwd, branch); } catch { pr = undefined; }
-  if (pr === undefined) return sameBranch ? { pr: cached.pr || null, known: true } : { pr: null, known: false };
+  if (pr === undefined) {
+    if (ps.isInsideStore(dir, store)) {
+      const kept = sameBranch ? { at: cached.at, pr: cached.pr } : {};
+      const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
+      try { fs.writeFileSync(temp, JSON.stringify({ branch, ...kept, failed_at: now.toISOString(), failed_cwd: cwd }) + '\n'); fs.renameSync(temp, file); }
+      catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
+    }
+    return last();
+  }
   pr = pr || null;
   // 쓸 수 없는 값(생성 시각이 없음 등)은 PR 없음으로 본다
   if (pr && !(Number.isFinite(new Date(pr.createdAt).getTime()) && ['OPEN', 'CLOSED', 'MERGED'].includes(pr.state))) pr = null;
