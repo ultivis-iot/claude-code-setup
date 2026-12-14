@@ -124,10 +124,6 @@
             "type": "string"
           }
         },
-        "est_minutes": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
         "detail": {
           "type": "string",
           "description": "이 Step 에서 할 일(여러 줄 가능)"

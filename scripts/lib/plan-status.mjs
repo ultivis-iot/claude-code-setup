@@ -88,7 +88,6 @@ export function validatePlanInput(input) {
     if (step.depends_on !== undefined && !(Array.isArray(step.depends_on) && step.depends_on.every((x) => typeof x === 'string'))) errors.push(label + '.depends_on 은 문자열 배열이어야 합니다');
     if (step.replaces !== undefined && !(Array.isArray(step.replaces) && step.replaces.every((x) => typeof x === 'string'))) errors.push(label + '.replaces 는 문자열 배열이어야 합니다');
     for (const key of ['detail', 'verify']) if (step[key] !== undefined && typeof step[key] !== 'string') errors.push(label + '.' + key + ' 는 문자열이어야 합니다');
-    if (step.est_minutes !== undefined && !(typeof step.est_minutes === 'number' && step.est_minutes > 0)) errors.push(label + '.est_minutes 는 양수여야 합니다');
   }
   for (const step of input.steps) {
     for (const dep of step?.depends_on || []) if (!ids.has(dep)) errors.push(step.id + ' 의 depends_on 에 없는 Step: ' + dep);
@@ -162,7 +161,7 @@ export function supersededIds(dir, current = currentPlan(dir)) {
   return old;
 }
 function normalizeSteps(steps) {
-  return steps.map((s) => ({ id: s.id, title: s.title, ...(s.agent ? { agent: s.agent } : {}), depends_on: s.depends_on || [], ...(s.est_minutes ? { est_minutes: s.est_minutes } : {}), ...(s.detail ? { detail: s.detail } : {}), ...(s.verify ? { verify: s.verify } : {}), ...(s.replaces?.length ? { replaces: s.replaces } : {}) }));
+  return steps.map((s) => ({ id: s.id, title: s.title, ...(s.agent ? { agent: s.agent } : {}), depends_on: s.depends_on || [], ...(s.detail ? { detail: s.detail } : {}), ...(s.verify ? { verify: s.verify } : {}), ...(s.replaces?.length ? { replaces: s.replaces } : {}) }));
 }
 function writeNewRevision(dir, plan) {
   fs.mkdirSync(dir, { recursive: true });
@@ -178,7 +177,7 @@ export function initPlan(dir, input, now = new Date()) {
   writeNewRevision(dir, plan);
   return plan;
 }
-// 순서·의존성·예상시간 변경이거나 replaces 로 완전히 대응되는 분할만 자동 승인한다. 그 밖(Step 추가·삭제·문구 변경)은 사용자 승인이 필요하다.
+// 순서·의존성·담당 변경이거나 replaces 로 완전히 대응되는 분할만 자동 승인한다. 그 밖(Step 추가·삭제·문구 변경)은 사용자 승인이 필요하다.
 export function classifyRevision(previous, nextSteps) {
   const before = new Map(previous.steps.map((s) => [s.id, s]));
   const after = new Map(nextSteps.map((s) => [s.id, s]));
@@ -350,13 +349,6 @@ export function loadThresholds(dir) {
   }
   return { ...DEFAULT_THRESHOLDS };
 }
-// (실제 ÷ 예상) 소요 시간 비율의 중앙값. 예상을 적고 끝난 Step 이 2개 미만이면 1, 0.1~10 으로 제한한다.
-export function estimateRatio(steps) {
-  const r = steps.filter((s) => s.state === 'DONE' && s.est_minutes && s.started_at && s.finished_at).map((s) => (new Date(s.finished_at) - new Date(s.started_at)) / 60000 / s.est_minutes).sort((a, b) => a - b);
-  if (r.length < 2) return 1;
-  const mid = Math.floor(r.length / 2);
-  return Math.min(10, Math.max(0.1, r.length % 2 ? r[mid] : (r[mid - 1] + r[mid]) / 2));
-}
 export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir) } = {}) {
   const plan = currentPlan(dir);
   if (!plan) return null;
@@ -367,8 +359,6 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const fromFiles = source === 'files' && meta.worktree_path && fs.existsSync(meta.worktree_path) ? fileActivity(meta.worktree_path, now.getTime()) : null;
   const activity = [touched, fromFiles].filter(Boolean).sort().pop() || null;
   const minutes = (iso) => (iso ? (now - new Date(iso)) / 60000 : null);
-  // 에이전트는 예상을 길게 잡는 경향이 있어, 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값으로 장시간 기준을 보정한다
-  const ratio = estimateRatio(plan.steps.map((s) => { const e = merged[s.id] || {}; return { state: e.state, est_minutes: s.est_minutes, started_at: e.started_at, finished_at: e.finished_at || e.updated_at }; }));
   const steps = plan.steps.map((s) => {
     const state = merged[s.id]?.state || 'PENDING';
     const entry = merged[s.id] || {};
@@ -377,12 +367,12 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     if (state === 'IN_PROGRESS') {
       const idle = minutes([activity, entry.updated_at].filter(Boolean).sort().pop());
       if (idle !== null && idle > thresholds.stallMinutes) flags.push('stalled');
-      if (elapsed !== null && elapsed > (s.est_minutes ? s.est_minutes * ratio : thresholds.longMinutes)) flags.push('long');
+      if (elapsed !== null && elapsed > thresholds.longMinutes) flags.push('long');
     }
     if (state === 'BLOCKED') flags.push(entry.blocker?.type === 'decision' ? 'needs-decision' : 'blocked');
     if (state === 'FAILED') flags.push('failed');
     const took = entry.started_at ? ((state === 'DONE' ? new Date(entry.finished_at || entry.updated_at) : now) - new Date(entry.started_at)) / 60000 : null;
-    return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), started_at: entry.started_at || null, finished_at: state === 'DONE' ? entry.finished_at || entry.updated_at : null, failed_at: state === 'FAILED' ? entry.updated_at : null, agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
+    return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), started_at: entry.started_at || null, finished_at: state === 'DONE' ? entry.finished_at || entry.updated_at : null, failed_at: state === 'FAILED' ? entry.updated_at : null, agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
   });
   const done = steps.filter((s) => s.state === 'DONE').length;
   const byAgent = {};

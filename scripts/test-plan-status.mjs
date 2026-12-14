@@ -14,7 +14,7 @@ let seq = 0;
 const fresh = () => path.join(temporary, 'dir-' + ++seq);
 const base = { intent: '테스트 의도', task: { issue_url: 'https://example.invalid/o/r/issues/1' }, steps: [
   { id: 's1', title: '분석', agent: 'backend' },
-  { id: 's2', title: '구현', agent: 'backend', depends_on: ['s1'], est_minutes: 20 },
+  { id: 's2', title: '구현', agent: 'backend', depends_on: ['s1'] },
   { id: 's3', title: '테스트', agent: 'qa', depends_on: ['s2'] },
 ] };
 const copy = (v) => JSON.parse(JSON.stringify(v));
@@ -70,15 +70,15 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(ps.mergedSteps(dir).s1.attempts, 2);
   ps.transition(dir, { stepId: 's1', to: 'DONE', now: at(35) });
   ps.transition(dir, { stepId: 's2', to: 'IN_PROGRESS', now: at(35) });
-  assert.deepEqual(ps.analyze(dir, { now: at(60), thresholds: { stallMinutes: 100, longMinutes: 100 } }).attention, [{ step: 's2', flag: 'long' }], 'est_minutes 가 임계값보다 우선한다');
+  assert.deepEqual(ps.analyze(dir, { now: at(60), thresholds: { stallMinutes: 100, longMinutes: 100 } }).attention, [], '장시간은 정한 기준(분)으로만 판정한다');
 }
 
 // 개정
 {
   const dir = fresh();
   ps.initPlan(dir, base, at(0));
-  const reorder = copy(base); reorder.steps[2].est_minutes = 45;
-  let result = ps.revisePlan(dir, reorder, { reason: '예상 시간 조정', now: at(1) });
+  const reorder = copy(base); reorder.steps[2].agent = 'dev';
+  let result = ps.revisePlan(dir, reorder, { reason: '담당 조정', now: at(1) });
   assert.equal(result.plan.approval, 'approved');
   assert.equal(result.plan.revision_info.approved_by, 'auto');
   const added = copy(base); added.steps.push({ id: 's4', title: '마무리', depends_on: ['s3'] });
@@ -420,8 +420,9 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     assert.match(gt, /^WBS {3}Story 1 · Task 2 · 주의 1 {4}눈금 \d+(분|시간|일)\/칸/);
     assert.match(gt, /▼/);
     assert.match(gt, /인증 개편 +wt-a {2}#7 +s1 한글 제목이 긴 분 +backend +│[ │]*▓+■+/, 'Story·Task·Step·담당 + 진행(▓)→막힘(■) 막대');
-    assert.match(gt, /\n {2,}s2 구현 +backend +│[ │]*·+/, '시작 전 Step 은 예정(·)으로, Story·Task 칸은 비운다');
-    assert.match(gt, / █ 완료 {2}▓ 진행 중 {2}■ 막힘 {2}░ 남은 예상 {2}· 예정 {2}│ 지금/);
+    assert.match(gt, /\n {2,}s2 구현 +backend +│[ │]*│/, '시작 전 Step 은 막대가 없고 Story·Task 칸은 비운다');
+    assert.match(gt, / █ 완료 {2}▓ 진행 중 {2}■ 막힘 {2}│ 지금/);
+    assert.doesNotMatch(gt, /예상|예정|·{3}/, '예상 시간은 그리지 않는다');
     const before = g.scale ?? g.autoScale;
     let gr = tui.buildRows(tasks, g);
     tui.handleKey(g, '-', gr);
@@ -440,16 +441,16 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     tui.handleKey(g, 't', gr);
     assert.equal(g.mode, 'table');
     assert.match(tui.render(tasks, g, opts).join('\n'), /단계 진행/);
-    // 일정 계산: 선행이 끝날 것으로 예상되는 시각부터 예상 시간(없으면 30분)만큼 예정
+    // 일정 계산: 기록된 시각만 그린다. 시작 전 Step 은 막대가 없다
     const now = at(10).getTime();
     const plan = tui.schedule([
       { id: 'a', state: 'DONE', started_at: at(0).toISOString(), finished_at: at(5).toISOString(), depends_on: [] },
-      { id: 'b', state: 'IN_PROGRESS', started_at: at(5).toISOString(), est_minutes: 20, depends_on: ['a'] },
+      { id: 'b', state: 'IN_PROGRESS', started_at: at(5).toISOString(), depends_on: ['a'] },
       { id: 'c', state: 'PENDING', depends_on: ['b'] },
     ], now);
-    assert.deepEqual(plan.get('b').segs.map((x) => x[2]), ['run', 'rest']);
-    assert.equal(plan.get('c').segs[0][0], at(25).getTime());
-    assert.equal(plan.get('c').segs[0][1], at(55).getTime());
+    assert.deepEqual(plan.get('a').segs, [[at(0).getTime(), at(5).getTime(), 'done']]);
+    assert.deepEqual(plan.get('b').segs, [[at(5).getTime(), now, 'run']]);
+    assert.deepEqual(plan.get('c').segs, []);
     // 막힘·실패는 막힌(실패한) 시각부터 지금까지 막힘 색. 시작 전에 막힌 Step 도 예정이 아니라 막힘으로 그린다
     const stopPlan = tui.schedule([
       { id: 'p', state: 'BLOCKED', started_at: null, blocker: { since: at(4).toISOString() }, depends_on: [] },
@@ -457,35 +458,6 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     ], at(10).getTime());
     assert.deepEqual(stopPlan.get('p').segs, [[at(4).getTime(), at(10).getTime(), 'stop']]);
     assert.deepEqual(stopPlan.get('f').segs, [[at(0).getTime(), at(3).getTime(), 'run'], [at(3).getTime(), at(10).getTime(), 'stop']]);
-    // est_minutes 가 없으면 같은 Task 에서 끝난 Step(2개 이상)의 실제 소요 시간 중앙값을 쓴다
-    const learnedPlan = tui.schedule([
-      { id: 'a', state: 'DONE', started_at: at(0).toISOString(), finished_at: at(10).toISOString(), depends_on: [] },
-      { id: 'b', state: 'DONE', started_at: at(10).toISOString(), finished_at: at(16).toISOString(), depends_on: [] },
-      { id: 'c', state: 'PENDING', depends_on: [] },
-      { id: 'd', state: 'PENDING', est_minutes: 3, depends_on: [] },
-    ], at(20).getTime());
-    assert.equal((learnedPlan.get('c').segs[0][1] - learnedPlan.get('c').segs[0][0]) / 60000, 8, '중앙값 (10+6)/2');
-    assert.equal((learnedPlan.get('d').segs[0][1] - learnedPlan.get('d').segs[0][0]) / 60000, 3, 'est_minutes 가 먼저');
-    // 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값으로 남은 예상을 보정한다(예상을 길게 잡는 경우)
-    const ratioSteps = [
-      { id: 'a', state: 'DONE', est_minutes: 40, started_at: at(0).toISOString(), finished_at: at(10).toISOString(), depends_on: [] },
-      { id: 'b', state: 'DONE', est_minutes: 20, started_at: at(10).toISOString(), finished_at: at(15).toISOString(), depends_on: [] },
-      { id: 'c', state: 'PENDING', est_minutes: 60, depends_on: [] },
-    ];
-    assert.equal(tui.estimateRatio(ratioSteps), 0.25);
-    const rp = tui.schedule(ratioSteps, at(20).getTime()).get('c').segs[0];
-    assert.equal((rp[1] - rp[0]) / 60000, 15, '60분 × 0.25');
-    assert.equal(tui.estimateRatio(ratioSteps.slice(1)), 1, '1개로는 보정하지 않는다');
-    // 장시간 판정도 보정한 예상을 쓴다: 40·20분 예상이 10·5분에 끝났으면 60분 예상 Step 은 15분 넘게 걸리면 장시간
-    const lg = fresh();
-    ps.initPlan(lg, { intent: 'i', steps: [{ id: 'a', title: 'A', est_minutes: 40 }, { id: 'b', title: 'B', est_minutes: 20 }, { id: 'c', title: 'C', est_minutes: 60 }] }, at(0));
-    ps.transition(lg, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) }); ps.transition(lg, { stepId: 'a', to: 'DONE', now: at(10) });
-    ps.transition(lg, { stepId: 'b', to: 'IN_PROGRESS', now: at(10) }); ps.transition(lg, { stepId: 'b', to: 'DONE', now: at(15) });
-    ps.transition(lg, { stepId: 'c', to: 'IN_PROGRESS', now: at(15) });
-    ps.touch(lg, at(30));
-    assert.deepEqual(ps.analyze(lg, { now: at(31) }).steps.find((x) => x.id === 'c').flags, ['long']);
-    assert.deepEqual(ps.analyze(lg, { now: at(29) }).steps.find((x) => x.id === 'c').flags, []);
-    assert.equal(tui.medianMinutes([{ state: 'DONE', started_at: at(0).toISOString(), finished_at: at(4).toISOString() }]), null, '1개로는 추정하지 않는다');
     // 색이 없어도 표 화면의 선택 행은 › 로 보인다
     const tbl = tui.initState({ mode: 'table' });
     assert.match(tui.render(tasks, tbl, opts).join('\n'), /\n›/);

@@ -26,7 +26,7 @@
   "task": { "title": "선택", "issue_url": "선택, 읽기 전용 참조 키" },
   "steps": [
     { "id": "s1", "title": "기존 코드 분석", "agent": "backend", "detail": "할 일(여러 줄 가능)" },
-    { "id": "s2", "title": "엔드포인트 구현", "agent": "backend", "depends_on": ["s1"], "est_minutes": 40, "verify": "단위 테스트" }
+    { "id": "s2", "title": "엔드포인트 구현", "agent": "backend", "depends_on": ["s1"], "verify": "단위 테스트" }
   ]
 }
 ```
@@ -62,7 +62,7 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 ## 개정
 
 - `intent` 는 개정할 수 없다. 의도가 바뀌면 새 Plan 이다.
-- 자동 승인: Step id 와 문구가 그대로인 변경(순서·`depends_on`·`est_minutes`·`agent`), 그리고 분할(삭제한 Step 하나를 새 Step 2개 이상이 각각 `replaces: [옛 id]` 로 대신함).
+- 자동 승인: Step id 와 문구가 그대로인 변경(순서·`depends_on`·`agent`), 그리고 분할(삭제한 Step 하나를 새 Step 2개 이상이 각각 `replaces: [옛 id]` 로 대신함).
 - 사용자 승인 필요: Step 추가·삭제, 제목·`detail`·`verify` 변경, 1:1 대체(새 Step 하나가 옛 Step 하나를 대신함, 문구 변경과 같음), 병합(새 Step 하나가 여러 Step 을 대신함). 승인 전에는 `proposed` 로 남고 현재 개정이 바뀌지 않는다. 사용자 확인 뒤 `approve`, 또는 확인을 받고 `--approve` 로 바로 적용한다.
 - 현재 Task 범위를 넘는 작업은 Step 으로 추가하지 않고 carryover 로 기록한다.
 - 삭제된 Step 은 `superseded` 로 진행률에서 빠지고, 그 id 는 다시 쓸 수 없다.
@@ -74,7 +74,7 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 | 판단 필요 | `BLOCKED` + `--type decision` |
 | 정체 | `IN_PROGRESS` 인데 마지막 활동(Step 갱신 또는 `touch`)이 10분 넘게 없음 |
 | 실패 / 막힘 | `FAILED` / 그 밖의 `BLOCKED` |
-| 장시간 | `IN_PROGRESS` 경과가 `est_minutes`(없으면 30분)를 넘음. 같은 Task 에서 `est_minutes` 를 적고 끝난 Step 이 2개 이상이면 `est_minutes` 에 (실제 ÷ 예상) 중앙값을 곱한 값과 비교 |
+| 장시간 | `IN_PROGRESS` 경과가 30분(`longMinutes`)을 넘음. Step 별 예상 시간은 쓰지 않는다 |
 
 기준 시간은 저장소 루트의 `.plan-status.json` 으로 바꾼다(worktree 의 파일을 먼저, 없으면 메인 체크아웃의 파일을 읽는다). 양수가 아닌 값은 무시하고 기본값을 쓴다.
 
@@ -92,7 +92,7 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 - Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 hook 입력(stdin JSON)의 `cwd`, 없으면 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다. 모든 저장소에서 실행되므로, 찾은 `tmp/plan-status` 의 실제 경로가 중앙 저장소 아래일 때만 쓴다(저장소에 커밋된, 다른 곳을 가리키는 링크는 따라가지 않음).
 - Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로, 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있을 때만 쓸 수 있다.
 - Hook 이 없는 에이전트는 Plan 을 등록할 때 `init --file plan.json --activity files` 로 등록한다. 나중에 바꿀 때는 `plan-status activity files|hook`.
-- `files` 기준은 파일을 읽기만 하는 조사 단계를 활동으로 보지 못한다. 그런 Step 은 `est_minutes` 를 넉넉히 두거나 중간에 `touch` 를 실행한다.
+- `files` 기준은 파일을 읽기만 하는 조사 단계를 활동으로 보지 못한다. 그런 Step 은 중간에 `touch` 를 실행한다.
 
 ## TUI
 
@@ -101,9 +101,9 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 ### 간트 화면
 
 - 왼쪽 열은 Story, Task, Step, 담당이다(90열 미만에서는 Story, 100열 미만에서는 담당 열을 숨긴다). Story·Task 이름은 묶음의 첫 줄에만 쓰고, Story 사이는 실선, Task 사이는 점선으로 나눈다.
-- 오른쪽은 시간축이다. 완료 Step 은 시작~완료, 진행 중은 시작~지금과 남은 예상 시간(`est_minutes`), 막힘·실패는 막힌(실패한) 시각부터 지금까지 다른 색으로 그린다(시작 전에 막힌 Step 도 막힌 시각부터). 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간만큼 예정으로 그린다. 예상 시간은 `est_minutes` → 같은 Task 에서 끝난 Step 2개 이상의 실제 소요 시간 중앙값 → 30분 순으로 정한다. 에이전트가 예상을 길게 잡는 경우가 많아, 같은 Task 에서 `est_minutes` 를 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값(0.1~10배)을 남은 Step 의 `est_minutes` 에 곱해 그린다. 같은 비율 보정은 장시간 판정에도 쓴다(예: 40·20분 예상이 10·5분에 끝났으면 60분 예상 Step 은 15분을 넘으면 장시간). 실제 소요 시간 중앙값 추정은 화면에만 쓴다. 세로선은 지금 시각이다.
+- 오른쪽은 시간축이다. 완료 Step 은 시작~완료, 진행 중은 시작~지금, 막힘·실패는 막힌(실패한) 시각부터 지금까지 다른 색으로 그린다(시작 전에 막힌 Step 도 막힌 시각부터). 기록된 시각만 그리고 예상 시간은 쓰지 않으므로, 시작 전 Step 은 막대가 없다. 세로선은 지금 시각이다.
 - 눈금은 처음에 전체 기간이 들어가는 가장 작은 값(1분·5분·15분·1시간·4시간·1일)을 고른다. `+`/`-` 로 바꾸고 `←`/`→` 로 시간축을 옮기며 `0` 으로 처음 눈금에 돌아간다.
-- 색이 있으면 초록 완료, 노랑 진행 중, 빨강 막힘, 노란 `░` 남은 예상, 회색 `░` 예정으로, 색이 없으면 `█` 완료, `▓` 진행 중, `■` 막힘, `░` 남은 예상, `·` 예정으로 그린다. 하단에 선택한 Step 의 시작·막힘·완료 시각이 나온다.
+- 색이 있으면 초록 완료, 노랑 진행 중, 빨강 막힘으로, 색이 없으면 `█` 완료, `▓` 진행 중, `■` 막힘으로 그린다. 하단에 선택한 Step 의 시작·막힘·완료 시각이 나온다.
 
 ### 표 화면
 

@@ -175,7 +175,7 @@ function current(steps, label = (s) => s.id + ' ' + s.title) {
 }
 function stepNote(s) {
   if (s.blocker) return (s.blocker.type === 'decision' ? '판단: ' : ps.FLAG_LABEL[s.flags[0]] + ': ') + s.blocker.reason;
-  const out = s.flags.map((f) => (f === 'long' ? '장시간 (예상 ' + (s.est_minutes || '기준') + (s.est_minutes ? '분)' : ')') : ps.FLAG_LABEL[f]));
+  const out = s.flags.map((f) => ps.FLAG_LABEL[f]);
   return out.join(', ');
 }
 const rowColor = (attention, finished) => (attention.some((a) => ps.CRITICAL_FLAGS.includes(a.flag)) ? 'red' : attention.length ? 'yellow' : finished ? 'green' : 'bold');
@@ -272,7 +272,7 @@ function detailScreen(task, step, width, now) {
   const L = [];
   const section = (title) => { L.push([['', '']]); L.push([[' ' + title, 'blue']]); };
   L.push([[' ' + step.id + '  ' + step.title, 'bold']]);
-  L.push([[' 상태  ', 'dim'], [STATE_LABEL[step.state] + (step.blocker ? '(' + step.blocker.type + ')' : ''), stepColor(step)], ['    담당  ', 'dim'], [step.agent, ''], ['    경과  ', 'dim'], [step.took_minutes === null ? '-' : step.took_minutes + '분' + (step.est_minutes ? ' / 예상 ' + step.est_minutes + '분' : ''), ''],
+  L.push([[' 상태  ', 'dim'], [STATE_LABEL[step.state] + (step.blocker ? '(' + step.blocker.type + ')' : ''), stepColor(step)], ['    담당  ', 'dim'], [step.agent, ''], ['    경과  ', 'dim'], [step.took_minutes === null ? '-' : step.took_minutes + '분', ''],
     ...(deps ? [['    선행  ', 'dim'], [deps, '']] : []), ...(step.attempts ? [['    시도  ', 'dim'], [step.attempts + '회', '']] : [])]);
   section('내용');
   for (const l of wrap(step.detail || '(Plan 에 적힌 내용이 없습니다)', width - 4)) L.push([['   ' + l, step.detail ? '' : 'dim']]);
@@ -286,55 +286,33 @@ function detailScreen(task, step, width, now) {
 
 
 // ---- 간트 ----
-// 시간축 막대: 완료는 시작~완료, 진행 중은 시작~지금(+남은 예상), 막힘은 막힌 시각부터 지금까지 빨강.
-// 시작 전 Step 은 선행 Step 이 끝나는(또는 끝날 것으로 예상되는) 시각부터 예상 시간만큼 예정으로 그린다.
-// 예상 시간은 est_minutes → 같은 Task 에서 끝난 Step 2개 이상의 실제 소요 시간 중앙값 → 30분 순으로 정한다.
-// 에이전트는 예상을 길게 잡는 경향이 있어, 예상을 적고 끝난 Step 이 2개 이상이면 (실제 ÷ 예상) 중앙값을 남은 Step 의 est_minutes 에 곱한다.
-// 장시간 판정도 같은 비율 보정을 쓴다(lib analyze). 실제 소요 시간 중앙값 추정은 화면에만 쓴다.
+// 시간축 막대는 기록된 시각만 그린다: 완료는 시작~완료, 진행 중은 시작~지금, 막힘·실패는 막힌(실패한) 시각부터 지금까지.
+// 시작 전 Step 은 막대가 없다(예상 시간은 쓰지 않는다).
 export const SCALES = [1, 5, 15, 60, 240, 1440];
-const DEFAULT_EST = 30;
 const MIN = 60000;
-export function medianMinutes(steps) {
-  const done = steps.filter((s) => s.state === 'DONE' && s.started_at && s.finished_at).map((s) => (new Date(s.finished_at) - new Date(s.started_at)) / MIN).sort((a, b) => a - b);
-  if (done.length < 2) return null;
-  const mid = Math.floor(done.length / 2);
-  return Math.max(1, Math.round(done.length % 2 ? done[mid] : (done[mid - 1] + done[mid]) / 2));
-}
-const median = (xs) => { const v = [...xs].sort((a, b) => a - b); const mid = Math.floor(v.length / 2); return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2; };
-export const estimateRatio = ps.estimateRatio;
 export function schedule(steps, now) {
-  const byId = new Map(steps.map((s) => [s.id, s])); const end = new Map(); const out = new Map();
+  const out = new Map();
   const t = (iso) => new Date(iso).getTime();
-  const learned = medianMinutes(steps);
-  const ratio = estimateRatio(steps);
-  const plan = (s, seen = new Set()) => {
-    if (out.has(s.id)) return out.get(s.id);
-    if (seen.has(s.id)) return { segs: [], end: now }; seen.add(s.id);
-    const est = (s.est_minutes ? s.est_minutes * ratio : learned || DEFAULT_EST) * MIN; const segs = [];
+  for (const s of steps) {
+    const segs = [];
     if (s.state === 'DONE' && s.started_at) segs.push([t(s.started_at), t(s.finished_at), 'done']);
-    else if (s.state === 'IN_PROGRESS' && s.started_at) { segs.push([t(s.started_at), now, 'run']); if (t(s.started_at) + est > now) segs.push([now, t(s.started_at) + est, 'rest']); }
+    else if (s.state === 'IN_PROGRESS' && s.started_at) segs.push([t(s.started_at), now, 'run']);
     else if (s.state === 'BLOCKED' || s.state === 'FAILED') {
-      // 막힌(실패한) 시각부터 지금까지 막힘 색. 시작 전에 막힌 Step(PENDING → BLOCKED)은 막힌 시각부터만 그린다.
+      // 시작 전에 막힌 Step(PENDING → BLOCKED)은 막힌 시각부터만 그린다
       const since = s.blocker ? t(s.blocker.since) : s.failed_at ? t(s.failed_at) : now;
       if (s.started_at && t(s.started_at) < since) segs.push([t(s.started_at), since, 'run']);
       segs.push([since, Math.max(now, since), 'stop']);
     }
-    else {
-      const ready = Math.max(now, ...(s.depends_on || []).filter((d) => byId.has(d)).map((d) => plan(byId.get(d), seen).end));
-      segs.push([ready, ready + est, 'plan']);
-    }
-    const info = { segs, end: Math.max(...segs.map((x) => x[1])) };
-    out.set(s.id, info); end.set(s.id, info.end); return info;
-  };
-  for (const s of steps) plan(s);
+    out.set(s.id, { segs });
+  }
   return out;
 }
 const pad2 = (n) => String(n).padStart(2, '0');
 function gridStart(t, scale) { const d = new Date(t); d.setSeconds(0, 0); const unit = scale * 6; if (unit >= 1440) { d.setHours(0, 0); return d.getTime(); } const m = d.getHours() * 60 + d.getMinutes(); d.setHours(0, Math.floor(m / unit) * unit); return d.getTime(); }
 const axisLabel = (t, scale) => { const d = new Date(t); return scale >= 240 ? pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) : pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
 const scaleLabel = (m) => (m >= 1440 ? m / 1440 + '일' : m >= 60 ? m / 60 + '시간' : m + '분');
-const BAR = { done: ['█', 'green'], run: ['█', 'yellow'], stop: ['█', 'red'], rest: ['░', 'yellow'], plan: ['░', 'dim'] };
-const BAR_PLAIN = { done: '█', run: '▓', stop: '■', rest: '░', plan: '·' };
+const BAR = { done: ['█', 'green'], run: ['█', 'yellow'], stop: ['█', 'red'] };
+const BAR_PLAIN = { done: '█', run: '▓', stop: '■' };
 function ganttColumns(width) {
   const wide = width >= 150; const mid = width >= 110;
   const story = wide ? 16 : mid ? 12 : width >= 90 ? 10 : 0; const task = wide ? 22 : mid ? 18 : 14; const step = wide ? 28 : mid ? 22 : 18;
@@ -350,7 +328,7 @@ function renderGantt(tasks, state, { width, height, color, now }) {
   const rows = buildRows(tasks, state);
   const plans = new Map(tasks.map((t) => [t.key, schedule(t.steps, nowMs)]));
   const c = ganttColumns(width);
-  // 눈금: 처음에는 전체 기간(가장 이른 시작 ~ 가장 늦은 예정 끝)이 들어가는 가장 작은 눈금
+  // 눈금: 처음에는 전체 기간(가장 이른 시작 ~ 지금)이 들어가는 가장 작은 눈금
   const all = [...plans.values()].flatMap((m) => [...m.values()].flatMap((p) => p.segs));
   const lo = all.length ? Math.min(nowMs, ...all.map((x) => x[0])) : nowMs; const hi = all.length ? Math.max(nowMs, ...all.map((x) => x[1])) : nowMs;
   state.autoScale = SCALES.findIndex((m) => (hi - lo) / (m * MIN) <= c.line - 2); if (state.autoScale < 0) state.autoScale = SCALES.length - 1;
@@ -402,8 +380,8 @@ function renderGantt(tasks, state, { width, height, color, now }) {
   const cur = rows[state.cursor]?.step; const ct = rows[state.cursor]?.task;
   const info = cur ? [cur.id + ' ' + cur.title, cur.agent, cur.started_at ? clock(cur.started_at, now) + ' 시작' : '시작 전', cur.finished_at ? clock(cur.finished_at, now) + ' 완료' : '', cur.blocker ? clock(cur.blocker.since, now) + ' 막힘(' + cur.blocker.type + '): ' + cur.blocker.reason : '', cur.took_minutes !== null ? cur.took_minutes + '분' : ''].filter(Boolean).join(' · ') : '';
   out.push(line([[' ' + info, ''], [ct ? '   (' + ct.key + ')' : '', 'dim']], width, opts));
-  out.push(line(color ? [[' ', ''], ['█', 'green'], [' 완료  ', 'dim'], ['█', 'yellow'], [' 진행 중  ', 'dim'], ['█', 'red'], [' 막힘  ', 'dim'], ['░', 'yellow'], [' 남은 예상  ', 'dim'], ['░', 'dim'], [' 예정  ', 'dim'], ['│', 'blue'], [' 지금', 'dim']]
-    : [[' █ 완료  ▓ 진행 중  ■ 막힘  ░ 남은 예상  · 예정  │ 지금', '']], width, opts));
+  out.push(line(color ? [[' ', ''], ['█', 'green'], [' 완료  ', 'dim'], ['█', 'yellow'], [' 진행 중  ', 'dim'], ['█', 'red'], [' 막힘  ', 'dim'], ['│', 'blue'], [' 지금', 'dim']]
+    : [[' █ 완료  ▓ 진행 중  ■ 막힘  │ 지금', '']], width, opts));
   out.push(line([['↑↓ 이동  Enter 상세  ←→ 시간 이동  +/- 눈금  0 처음 눈금  t 표  a 주의만  q 종료', 'dim']], width, opts));
   return out.slice(0, height).concat(Array(Math.max(0, height - out.length)).fill(' '.repeat(width)));
 }
