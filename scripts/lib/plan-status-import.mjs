@@ -4,7 +4,7 @@
 // worktree 에는 아무것도 쓰지 않는다.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync, spawn, execFile } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import * as ps from './plan-status.mjs';
 
 const MAX_RANGE_STEPS = 8;
@@ -114,14 +114,15 @@ const time = (iso) => validDate(iso)?.getTime() ?? -Infinity;
 // 다른 프로세스가 방금 쓴 기록인지: at 보다 늦지만 1분 이상 미래는 아님(시계가 되돌려졌거나 깨진 미래 시각은 새 기록으로 보지 않는다)
 const newerThan = (iso, at) => time(iso) >= time(at) && time(iso) - time(at) < PR_CACHE_MS;
 // 이 브랜치의 마지막 성공 기록: { at, pr }(pr 은 쓸 수 있는 PR 또는 null)
-const successOf = (cached, branch) => (cached && cached.branch === branch && validDate(cached.at) && (cached.pr === null || cached.pr === undefined || usablePullRequest(cached.pr)) ? { at: cached.at, pr: cached.pr || null } : null);
-// 성공 기록 병합: 더 새로운 성공(at)이 이미 있으면 쓰지 않는다(null). 더 새로운 실패 기억은 남긴다
-function mergeSuccess(latest, { branch, at, pr }) {
+// started_at(gh 를 시작한 시각)은 병합 순서에만 쓴다. 예전 형식(started_at 없음)은 at 으로 본다
+const successOf = (cached, branch) => (cached && cached.branch === branch && validDate(cached.at) && (cached.pr === null || cached.pr === undefined || usablePullRequest(cached.pr)) ? { at: cached.at, started_at: validDate(cached.started_at) ? cached.started_at : cached.at, pr: cached.pr || null } : null);
+// 성공 기록 병합: 더 늦게(또는 같은 시각에) 시작한 조회의 성공이 이미 있으면 쓰지 않는다(null). 늦게 끝난 조회가 더 최근에 관찰한 PR 상태를 덮지 않게 끝난 시각(at)이 아니라 시작 시각으로 비교한다. 더 새로운 실패 기억은 남긴다
+function mergeSuccess(latest, { branch, at, startedAt, pr }) {
   const prev = successOf(latest, branch);
-  if (prev && newerThan(prev.at, at)) return null;
+  if (prev && newerThan(prev.started_at, startedAt)) return null;
   const sameBranch = latest && latest.branch === branch;
   const failed = sameBranch && newerThan(latest.failed_at, at) && latest.failed_at !== at ? { failed_at: latest.failed_at, failed_cwd: latest.failed_cwd } : {};
-  return { branch, at, pr, ...failed };
+  return { branch, at, started_at: startedAt, pr, ...failed };
 }
 // 실패 기록 병합: 이 브랜치의 성공 기록은 그대로 두고, 더 새로운 실패 기억이 있으면 쓰지 않는다(null)
 function mergeFailure(latest, { branch, failedAt, cwd }) {
@@ -154,45 +155,61 @@ export function prCheckedAt(dir, cached = readCache(dir)) {
 }
 // 조회가 끝난 시각을 기록하므로 같은 now 로 판정하면 캐시 시각이 now 보다 조금 늦을 수 있다. 1분 미만의 미래는 방금 조회한 것으로 본다
 const ageFresh = (age) => age > -PR_CACHE_MS && age < PR_CACHE_MS;
-// 캐시만 읽는다(gh 를 부르지 않음). known: 성공한 적이 있음, fresh: 만료 전(1분) 성공 결과
-export function prState(dir, branch, now = new Date()) {
+// 캐시만 읽는다(gh 를 부르지 않음). known: 성공한 적이 있음, fresh: 만료 전(1분) 성공 결과.
+// maxFutureMs 를 주면 now 보다 그만큼을 넘는 미래 시각의 캐시는 만료로 본다(prune: 시계가 뒤로 보정되면 예전 결과가 미래 시각이 되므로 fail-closed)
+export function prState(dir, branch, now = new Date(), { maxFutureMs } = {}) {
   const last = successOf(readCache(dir), branch);
   if (!last) return { pr: null, known: false, fresh: false };
   const age = now - new Date(last.at);
-  return { pr: last.pr, known: true, fresh: ageFresh(age) };
+  return { pr: last.pr, known: true, fresh: maxFutureMs === undefined ? ageFresh(age) : age >= -maxFutureMs && age < PR_CACHE_MS };
 }
 
 // ---- PR 조회 대상과 비동기 조회 ----
 // 대상: { dir, branch, worktree, repo, fallback }. worktree 는 조회 직전에 repo 와 Git 공용 디렉터리가 같은지 비동기로 확인하고,
 // 다르면(같은 경로를 다른 저장소가 다시 씀) 그 경로에서 조회하지 않는다. fallback 이면 대신 repo(메인 체크아웃)에서 조회한다(hook 기록).
-// 실패 기억의 범위(failed_cwd)는 조회 위치 후보(worktree, 없으면 repo)다. 그래서 worktree 가 사라지면 다시 조회한다.
+// 실패 기억(failed_cwd)은 실제로 gh 를 실행한 위치다. 조회 위치 후보(worktree, 없으면 repo)와 같은 실패만 캐시 판정(prDue)에서 막고,
+// 메인 체크아웃으로 대신 조회해 실패한 기억은 저장소 확인 뒤 같은 위치에서 다시 조회하게 될 때만 막는다(worktree 가 복구되면 바로 다시 조회한다).
 const scopeOf = (t) => t.worktree || t.repo || null;
+const recentFailure = (cached, branch, cwd, now) => {
+  if (!cached || cached.branch !== branch || cached.failed_cwd !== cwd || !validDate(cached.failed_at)) return false;
+  const age = now - new Date(cached.failed_at);
+  return age >= 0 && age < PR_CACHE_MS;
+};
+// 기록의 식별 정보: init 이 가져온 기록을 직접 기록으로 바꾸면(source 삭제) 달라진다. 조회 중에 바뀌면 이전 기록의 결과를 캐시에 쓰지 않는다
+const identityOf = (dir) => { const m = readJson(path.join(dir, 'meta.json')); return m && typeof m === 'object' ? JSON.stringify([m.source ?? null, m.imported_at ?? null, m.created_at ?? null, m.branch ?? null, m.worktree_path ?? null, m.repo_path ?? null]) : null; };
 // 지금 조회할 차례인지(캐시만 본다): 브랜치·조회 위치가 있고, 만료 전 성공도 1분 안의 실패 기억(같은 범위)도 없음
 export function prDue(t, now = new Date(), cached = readCache(t?.dir)) {
   if (!t || !t.branch || !scopeOf(t)) return false;
   const last = successOf(cached, t.branch);
   const age = last ? now - new Date(last.at) : NaN;
   if (ageFresh(age)) return false;
-  const failedAge = cached && cached.branch === t.branch && cached.failed_cwd === scopeOf(t) && validDate(cached.failed_at) ? now - new Date(cached.failed_at) : NaN;
-  return !(failedAge >= 0 && failedAge < PR_CACHE_MS);
+  return !recentFailure(cached, t.branch, scopeOf(t), now);
 }
 // 대상 하나를 조회해 캐시에 쓴다. 조회했으면(성공·실패) true, 실행하지 않았으면 false
 export async function lookupPullRequest(t, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest, signal, clock = Date.now } = {}) {
   // 줄에서 기다리는 동안 다른 조회·프로세스가 캐시를 갱신했을 수 있어 실행 직전에 다시 확인한다
   if (!prDue(t, now)) return false;
+  const identity = t.identity !== undefined ? t.identity : identityOf(t.dir);
   const startedAt = clock();
   let cwd = t.repo;
   if (t.worktree) cwd = !t.repo || await sameRepoAsync(t.worktree, t.repo, signal) ? t.worktree : t.fallback ? t.repo : null;
   if (!cwd || signal?.aborted) return false;
+  // 메인 체크아웃으로 대신 조회하는 경우: 그 위치의 1분 안 실패 기억이 있으면 실행하지 않는다
+  const elapsed = () => Math.max(0, clock() - startedAt);
+  if (cwd !== scopeOf(t) && recentFailure(readCache(t.dir), t.branch, cwd, new Date(now.getTime() + elapsed()))) return false;
+  // gh 를 시작한 시각: 캐시 병합 순서의 기준(더 늦게 시작한 조회가 이긴다)
+  const ghStartedAt = new Date(now.getTime() + elapsed()).toISOString();
   let pr;
   try { pr = await pullRequest(cwd, t.branch, { signal }); } catch { pr = undefined; }
   if (pr === PR_SKIPPED || signal?.aborted) return false;
   // 쓸 수 없는 응답(번호·상태·생성 시각이 잘못됨)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
   if (pr !== null && pr !== undefined && !usablePullRequest(pr)) pr = undefined;
   // 조회가 끝난 시각(now 를 기준으로 걸린 시간만큼 뒤)을 기록한다. 느린 조회가 만료를 앞당기지 않는다
-  const at = new Date(now.getTime() + Math.max(0, clock() - startedAt)).toISOString();
-  if (pr === undefined) writeCache(t.dir, store, (latest) => mergeFailure(latest, { branch: t.branch, failedAt: at, cwd: scopeOf(t) }));
-  else writeCache(t.dir, store, (latest) => mergeSuccess(latest, { branch: t.branch, at, pr }));
+  const at = new Date(now.getTime() + elapsed()).toISOString();
+  // 조회 중에 기록이 교체됐으면(init) 이전 기록의 결과를 쓰지 않는다
+  if (identityOf(t.dir) !== identity) return false;
+  if (pr === undefined) writeCache(t.dir, store, (latest) => mergeFailure(latest, { branch: t.branch, failedAt: at, cwd }));
+  else writeCache(t.dir, store, (latest) => mergeSuccess(latest, { branch: t.branch, at, startedAt: ghStartedAt, pr }));
   return true;
 }
 // 백그라운드 PR 조회기. 동시 실행은 concurrency 건, 같은 기록(dir)은 진행 중·대기 중 조회가 하나만 있다.
@@ -223,9 +240,10 @@ export function createPrLookups({ store = ps.storeRoot(), pullRequest = ghPullRe
   };
   return {
     schedule(targets, now = new Date()) {
-      const due = [];
+      const due = []; const seen = new Set(); // 한 번의 예약에 같은 기록(dir)이 여러 번 들어와도 하나만 넣는다
       for (const t of targets) {
-        if (!t || pending.has(t.dir) || (skipped.get(t.dir) ?? 0) > now.getTime()) continue;
+        if (!t || seen.has(t.dir) || pending.has(t.dir) || (skipped.get(t.dir) ?? 0) > now.getTime()) continue;
+        seen.add(t.dir);
         const cached = readCache(t.dir); // 한 틱에 한 번만 읽어 판정과 정렬이 함께 쓴다
         if (prDue(t, now, cached)) due.push({ t, checked: prCheckedAt(t.dir, cached) });
       }
@@ -262,7 +280,7 @@ function nativeTarget(dir, meta) {
   const branch = text(meta.branch);
   if (!branch) return null;
   const repo = existing(meta.repo_path);
-  return { dir, branch, worktree: repo ? existing(meta.worktree_path) : null, repo, fallback: true };
+  return { dir, branch, worktree: repo ? existing(meta.worktree_path) : null, repo, fallback: true, identity: identityOf(dir) };
 }
 // 기록 하나의 PR 조회 대상(없으면 null). 가져온 기록은 추정에 쓰는 worktree·브랜치(메모 5초)를 쓴다
 export function prTargetOf(dir, { now = new Date() } = {}) {
@@ -291,19 +309,27 @@ function sameRepo(a, b) {
   const common = gitCommonDir(a);
   return !!common && common === gitCommonDir(b);
 }
-// PR 조회 직전의 비교: 메모 없이 비동기로 다시 확인한다. 시간 초과·중단은 SIGKILL 로 끊는다(SIGTERM 을 무시하는 git 래퍼가 조회 슬롯과 프로세스 종료를 막지 않게)
-// execFile 의 signal 중단은 killSignal 을 따르지 않고 SIGTERM 을 보내므로, 중단은 직접 SIGKILL 로 처리한다
+// PR 조회 직전의 비교: 메모 없이 비동기로 다시 확인한다. 시간 초과·중단은 SIGKILL 로 끊고(SIGTERM 을 무시하는 git 래퍼 대비)
+// 출력 파이프를 닫은 뒤 바로 끝낸다. 하위 프로세스가 파이프를 물려받아도 종료(EOF)를 기다리지 않아 조회 슬롯·타이머·프로세스 종료를 막지 않는다
 const gitCommonDirAsync = (p, signal) => new Promise((resolve) => {
   if (signal?.aborted) return resolve(null);
-  let child;
-  const onAbort = () => { try { child?.kill('SIGKILL'); } catch { /* 이미 끝남 */ } };
-  try {
-    child = execFile('git', COMMON_ARGS, { cwd: p, encoding: 'utf8', timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true }, (error, stdout) => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve(error || signal?.aborted ? null : realCommon(stdout.trim()));
-    });
-    signal?.addEventListener('abort', onAbort, { once: true });
-  } catch { signal?.removeEventListener('abort', onAbort); resolve(null); }
+  let out = ''; let settled = false; let child;
+  const settle = (value) => {
+    if (settled) return; settled = true;
+    clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
+    try { child?.stdout?.destroy(); } catch { /* 이미 닫힘 */ }
+    resolve(value);
+  };
+  const stop = () => { try { child?.kill('SIGKILL'); } catch { /* 이미 끝남 */ } settle(null); };
+  const onAbort = stop;
+  const timer = setTimeout(stop, GH_TIMEOUT_MS);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try { child = spawn('git', COMMON_ARGS, { cwd: p, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); }
+  catch { settle(null); return; }
+  child.on('error', () => settle(null));
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d) => { out += d; if (out.length > 64 * 1024) stop(); });
+  child.on('close', (code) => settle(code === 0 ? realCommon(out.trim()) : null));
 });
 async function sameRepoAsync(a, b, signal) {
   const [x, y] = await Promise.all([gitCommonDirAsync(a, signal), gitCommonDirAsync(b, signal)]);
@@ -337,9 +363,9 @@ function factsOf(dir, meta, now, reuse = true) {
   memo.set(dir, { at: now, memoKey, value });
   return value;
 }
-export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot(), memo: reuse = true } = {}) {
+export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot(), memo: reuse = true, maxFutureMs } = {}) {
   const facts = factsOf(dir, meta, now, reuse);
-  const lookup = facts.branch ? prState(dir, facts.branch, now) : { pr: null, known: true, fresh: true };
+  const lookup = facts.branch ? prState(dir, facts.branch, now, { maxFutureMs }) : { pr: null, known: true, fresh: true };
   return compose(dir, meta, facts, lookup, { now, store });
 }
 
@@ -373,7 +399,7 @@ function readFacts(dir, meta) {
   const lastCommit = alive ? validDate(run('git', ['log', '-1', '--format=%cI'], worktree)) : null;
   // PR 조회 대상: 조회할 곳(worktree·메인 체크아웃)이 모두 사라졌으면 worktree·repo 가 없어 조회하지 않고 마지막으로 확인한 결과만 쓴다.
   // worktree 에서 조회하면 조회 직전에 같은 저장소인지 다시 확인하고, 다르면 조회하지 않는다
-  const target = branch ? { dir, branch, worktree: alive ? worktree : null, repo: repoAlive ? meta.repo_path : null, fallback: false } : null;
+  const target = branch ? { dir, branch, worktree: alive ? worktree : null, repo: repoAlive ? meta.repo_path : null, fallback: false, identity: identityOf(dir) } : null;
   return { worktree, alive, branch, intent, ranges, handoff, task, ahead, dirty, target,
     planMtime: planDoc ? mtime(planDoc) : null, snapshotMtime: snapshot ? mtime(snapshot) : null, handoffMtime: handoffMd ? mtime(handoffMd) : null,
     firstCommit: firstCommit ? new Date(firstCommit) : null, lastCommit };

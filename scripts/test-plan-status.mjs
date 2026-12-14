@@ -1873,6 +1873,106 @@ if (process.platform !== 'win32') {
     writeFileSync(path.join(planned, 'meta.json'), JSON.stringify({ schema_version: 1, branch: '61-planned', repo_path: repo }));
     assert.deepEqual(ps.prTargets(store).map((t) => t.branch), ['61-planned']);
   }
+  // ---- AI 리뷰 2라운드 ----
+  const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+  const cacheOf = (d) => JSON.parse(readFileSync(path.join(d, 'pr-cache.json'), 'utf8'));
+  // finding-17c02699999deb4e: 늦게 끝난 조회가 더 늦게 시작한 조회의 결과를 덮지 않는다(시작 시각 기준 병합)
+  {
+    const store = path.join(temporary, 'ar2-store-order');
+    const dir = path.join(store, 'repo', 'wt'); mkdirSync(dir, { recursive: true });
+    const target = { dir, branch: 'ord', worktree: null, repo, fallback: true };
+    const base = new Date(Date.UTC(2032, 0, 1));
+    let c = 0;
+    const slow = deferred();
+    const a = imp.lookupPullRequest(target, { now: base, store, clock: () => c, pullRequest: () => slow.promise });
+    await imp.lookupPullRequest(target, { now: new Date(base.getTime() + 1000), store, clock: () => c, pullRequest: () => ({ number: 2, state: 'OPEN', createdAt: base.toISOString() }) });
+    c = 5000; // 먼저 시작한 조회가 나중에 끝난다
+    slow.resolve({ number: 1, state: 'MERGED', createdAt: base.toISOString(), mergedAt: base.toISOString() });
+    await a;
+    assert.equal(cacheOf(dir).pr.number, 2, '더 늦게 시작한 조회의 결과가 남는다');
+    assert.equal(cacheOf(dir).started_at, new Date(base.getTime() + 1000).toISOString());
+  }
+  // finding-e94c5ab0d686fdb4: 한 번의 예약에 같은 기록이 두 번 들어와도 조회는 하나
+  {
+    const store = path.join(temporary, 'ar2-store-dup');
+    const dir = path.join(store, 'repo', 'wt'); mkdirSync(dir, { recursive: true });
+    let calls = 0;
+    const lookups = imp.createPrLookups({ store, concurrency: 2, pullRequest: () => { calls++; return null; } });
+    const t1 = { dir, branch: 'dup', worktree: null, repo, fallback: true };
+    assert.equal(lookups.schedule([t1, { ...t1 }]), 1, '같은 dir 은 하나만 넣는다');
+    await lookups.idle();
+    assert.equal(calls, 1);
+  }
+  // finding-3d3683a6897edbe6: 메인 체크아웃에서 실패한 기억은 같은 경로에 복구된 worktree 의 조회를 막지 않는다
+  {
+    const store = path.join(temporary, 'ar2-store-scope');
+    const dir = path.join(store, 'repo', 'wt'); mkdirSync(dir, { recursive: true });
+    const wtPath = path.join(temporary, 'ar2-scope-wt');
+    mkdirSync(wtPath); git(wtPath, 'init', '-q', '-b', 'other'); // 같은 경로를 다른 저장소가 쓴다
+    const target = { dir, branch: '70-scope', worktree: wtPath, repo, fallback: true };
+    const base = new Date();
+    const cwds = [];
+    await imp.lookupPullRequest(target, { now: base, store, pullRequest: (cwd) => { cwds.push(cwd); return undefined; } });
+    assert.deepEqual(cwds, [repo], '다른 저장소면 메인 체크아웃에서 조회한다');
+    assert.equal(cacheOf(dir).failed_cwd, repo, '실제로 gh 를 실행한 위치를 기억한다');
+    assert.equal(await imp.lookupPullRequest(target, { now: new Date(base.getTime() + 1000), store, pullRequest: (cwd) => { cwds.push(cwd); return undefined; } }), false, '같은 위치의 1분 안 실패는 다시 조회하지 않는다');
+    assert.equal(cwds.length, 1);
+    rmSync(wtPath, { recursive: true, force: true });
+    git(repo, 'worktree', 'add', '-q', '-b', '70-scope', wtPath); // 원래 worktree 가 같은 경로로 복구된다
+    assert.equal(await imp.lookupPullRequest(target, { now: new Date(base.getTime() + 2000), store, pullRequest: (cwd) => { cwds.push(cwd); return null; } }), true, '복구된 worktree 에서 바로 조회한다');
+    assert.equal(cwds[1], wtPath);
+  }
+  // finding-d219c95946a1f970: 저장소 확인 git 을 중단하면 하위 프로세스가 출력 파이프를 물려받아도 바로 끝난다
+  if (process.platform !== 'win32') {
+    const fakeBin = path.join(temporary, 'ar2-fake-git');
+    mkdirSync(fakeBin);
+    writeFileSync(path.join(fakeBin, 'git'), '#!/bin/sh\nsleep 3 &\nwhile :; do sleep 0.1; done\n', { mode: 0o755 });
+    const store = path.join(temporary, 'ar2-store-pipe');
+    const dir = path.join(store, 'repo', 'wt'); mkdirSync(dir, { recursive: true });
+    const wt = mk('ar2-pipe', '71-pipe');
+    const savedPath = process.env.PATH;
+    process.env.PATH = fakeBin + path.delimiter + savedPath;
+    const controller = new AbortController();
+    const t0 = Date.now();
+    let done;
+    try {
+      const p = imp.lookupPullRequest({ dir, branch: '71-pipe', worktree: wt, repo, fallback: true }, { store, signal: controller.signal, pullRequest: () => null });
+      setTimeout(() => controller.abort(), 200);
+      done = await p;
+    } finally { process.env.PATH = savedPath; }
+    assert.equal(done, false);
+    assert.ok(Date.now() - t0 < 1500, '파이프 EOF 를 기다리지 않는다: ' + (Date.now() - t0) + 'ms');
+  }
+  // finding-1df2841992d9cbef: 조회 중에 기록이 교체되면(init 이 source 를 지움) 이전 기록의 결과를 캐시에 쓰지 않는다
+  {
+    const store = path.join(temporary, 'ar2-store-replace');
+    const dir = path.join(store, 'repo', 'wt'); mkdirSync(dir, { recursive: true });
+    const meta = { schema_version: 1, source: 'imported', imported_at: real.toISOString(), branch: '72-rep', repo_path: repo };
+    writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
+    const slow = deferred();
+    const p = imp.lookupPullRequest({ dir, branch: '72-rep', worktree: null, repo, fallback: false }, { store, pullRequest: () => slow.promise });
+    await new Promise((r) => setTimeout(r, 20));
+    const { source: _s, imported_at: _i, ...rest } = meta;
+    writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(rest));
+    slow.resolve({ number: 3, state: 'MERGED', createdAt: real.toISOString(), mergedAt: real.toISOString() });
+    assert.equal(await p, false);
+    assert.equal(existsSync(path.join(dir, 'pr-cache.json')), false, '교체된 기록에 이전 조회 결과를 쓰지 않는다');
+  }
+  // finding-06ccd461aae6ad42: 시계가 뒤로 보정돼 미래 시각이 된 병합 캐시로 prune 이 기록을 고르지 않는다
+  {
+    const store = path.join(temporary, 'ar2-store-future');
+    const longAgo = new Date(real.getTime() - 40 * 86400000);
+    const wt = mk('ar2-future', '73-future');
+    await imp.importWorktree(wt, { store, pullRequest: () => null, now: longAgo });
+    git(repo, 'worktree', 'remove', '--force', wt);
+    const kdir = path.join(store, 'ar1-repo', 'ar2-future');
+    rmSync(path.join(kdir, 'seen.json'), { force: true });
+    writeFileSync(path.join(kdir, 'pr-cache.json'), JSON.stringify({ branch: '73-future', at: new Date(real.getTime() + 30000).toISOString(), pr: mergedAt(longAgo) }));
+    const picked = (await ps.prune(store, { days: 30, now: real, pullRequest: () => undefined })).map((x) => x.key);
+    assert.deepEqual(picked, [], '미래 시각 캐시는 만료로 본다: ' + picked);
+    writeFileSync(path.join(kdir, 'pr-cache.json'), JSON.stringify({ branch: '73-future', at: new Date(real.getTime() - 1000).toISOString(), pr: mergedAt(longAgo) }));
+    assert.deepEqual((await ps.prune(store, { days: 30, now: real, pullRequest: () => undefined })).map((x) => x.key), ['ar1-repo/ar2-future'], '만료 전 과거 캐시는 고른다');
+  }
 }
 
 rmSync(temporary, { recursive: true, force: true });

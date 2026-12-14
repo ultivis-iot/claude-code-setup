@@ -480,12 +480,12 @@ export function loadThresholds(dir) {
 // 기록 하나의 진행률·주의 필요 항목. 가져온 기록(source: imported)은 저장된 상태 대신 worktree·git·PR 에서 그때그때 추정한다.
 // PR 은 캐시(pr-cache.json)만 읽고 gh 를 부르지 않는다. 조회는 refreshPullRequests(CLI)·createPrLookups(TUI)가 따로 한다.
 // (options.store: PR 캐시를 쓸 중앙 저장소, options.nativePr: false 면 hook 으로 기록한 Task 의 PR 은 보지 않는다(pull_request: null),
-//  options.freshPrOnly: 가져온 기록의 pr_known 을 만료 전(1분) 성공 캐시일 때만 true 로 본다(prune). 캐시는 now 기준으로 매번 다시 판정한다,
+//  options.freshPrOnly: 가져온 기록의 pr_known 을 만료 전(1분) 성공 캐시일 때만 true 로 본다(prune). 캐시는 now 기준으로 매번 다시 판정하고, now 보다 미래 시각의 캐시(시계가 뒤로 보정됨)는 만료로 본다,
 //  options.memo: false 면 가져온 기록의 추정 메모(5초)를 쓰지 않고 worktree·git 을 다시 읽는다(prune))
 export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), nativePr = true, freshPrOnly = false, memo = true } = {}) {
   const meta = readJson(path.join(dir, 'meta.json')) || {};
   if (meta.source === 'imported') {
-    const derived = deriveImported(dir, meta, { now, store, memo });
+    const derived = deriveImported(dir, meta, { now, store, memo, ...(freshPrOnly ? { maxFutureMs: 0 } : {}) });
     // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
     const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
     // 예전 형식(가져올 때 Plan·상태를 저장하던 때)의 기록은 worktree 를 더 읽을 수 없고 PR 도 병합되지 않았으면 저장된 Plan·상태를 보여 준다.
