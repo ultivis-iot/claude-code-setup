@@ -615,6 +615,33 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const kept = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
   assert.equal(kept.source, undefined); assert.equal(kept.activity_source, 'files');
   assert.match(imp.importWorktree(wt, { store, pullRequest: noPr }).skipped, /직접 등록/, '대체된 뒤에는 다시 가져오지 않는다');
+  // meta.json 이 없어도 Plan 이 있으면 직접 등록한 기록으로 보고 지우지 않는다
+  const noMeta = path.join(store, 'import-repo', 'no-meta-wt');
+  const noMetaWt = path.join(temporary, 'no-meta-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', 'nm', noMetaWt);
+  mkdirSync(path.join(noMetaWt, 'tmp')); writeFileSync(path.join(noMetaWt, 'tmp/current-plan.md'), doc);
+  ps.initPlan(noMeta, base);
+  assert.match(imp.importWorktree(noMetaWt, { store, pullRequest: noPr }).skipped, /직접 등록/);
+  assert.deepEqual(ps.currentPlan(noMeta).steps.map((s) => s.id), ['s1', 's2', 's3']);
+  // 기록 위치가 중앙 저장소 밖을 가리키면 지우지 않는다
+  const outWt = path.join(temporary, 'out-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', 'out', outWt);
+  mkdirSync(path.join(outWt, 'tmp')); writeFileSync(path.join(outWt, 'tmp/current-plan.md'), doc);
+  const outside = path.join(temporary, 'outside-record');
+  mkdirSync(path.join(outside, 'status'), { recursive: true });
+  writeFileSync(path.join(outside, 'meta.json'), JSON.stringify({ source: 'imported' }));
+  symlinkSync(outside, path.join(store, 'import-repo', 'out-wt'));
+  assert.match(imp.importWorktree(outWt, { store, pullRequest: noPr }).skipped, /중앙 저장소 밖/);
+  assert.deepEqual(readdirSync(outside).sort(), ['meta.json', 'status']);
+  // base_branch 가 옵션처럼 보여도 git 옵션으로 넘기지 않는다
+  const optWt = path.join(temporary, 'opt-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', 'opt', optWt);
+  mkdirSync(path.join(optWt, 'tmp')); writeFileSync(path.join(optWt, 'tmp/current-plan.md'), doc);
+  const injected = path.join(temporary, 'git-output-injected');
+  writeFileSync(path.join(optWt, 'tmp/story-handoff.json'), JSON.stringify({ tasks: [{ branch: 'opt', base_branch: '--output=' + injected }] }));
+  writeFileSync(path.join(optWt, 'h'), 'z'); git(optWt, 'add', '.'); git(optWt, 'commit', '-qm', 'w');
+  assert.equal(imp.importWorktree(optWt, { store, pullRequest: noPr }).phase, 'Plan 작성 중', 'base 를 쓰지 못하면 커밋 수로 판정하지 않는다');
+  assert.equal(readdirSync(temporary).some((n) => n.startsWith('git-output-injected')), false, '옵션으로 해석돼 파일이 생기지 않는다');
   // 에이전트가 직접 등록한 기록은 덮어쓰지 않는다
   const own = path.join(temporary, 'import-wt2');
   git(repo, 'worktree', 'add', '-q', '-b', 'own', own);

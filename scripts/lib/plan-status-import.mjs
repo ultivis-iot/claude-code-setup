@@ -36,12 +36,14 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   if (!fs.existsSync(planDoc)) return { worktree, skipped: 'tmp/current-plan.md 없음' };
   const dir = path.join(store, key);
   const old = readJson(path.join(dir, 'meta.json'));
-  if (old && ps.currentPlan(dir) && old.source !== 'imported') return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
+  if (ps.currentPlan(dir) && old?.source !== 'imported') return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
 
   const handoff = readJson(path.join(worktree, 'tmp', 'story-handoff.json'));
   const branch = run('git', ['branch', '--show-current'], worktree) || '';
   const task = handoff?.tasks?.find((t) => t.branch === branch) || handoff?.tasks?.[0] || null;
-  const base = (task?.base_branch || handoff?.story?.base_branch || '').trim();
+  // base 는 worktree 안의 파일에서 온 값이라 옵션으로 읽히지 않게 커밋으로 먼저 확인한다
+  const baseName = String(task?.base_branch || handoff?.story?.base_branch || '').trim();
+  const base = baseName && !baseName.startsWith('-') ? run('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseName + '^{commit}'], worktree) : null;
   const ahead = base ? Number(run('git', ['rev-list', '--count', base + '..HEAD'], worktree) || 0) : 0;
   const dirty = (run('git', ['status', '--porcelain'], worktree) || '').split('\n').filter(Boolean).length;
   const { intent, ranges } = parsePlanDoc(fs.readFileSync(planDoc, 'utf8'));
@@ -65,9 +67,10 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   const planAt = earliest(mtime(planDoc), doneAt, firstCommit ? new Date(firstCommit) : null);
   const startAt = earliest(mtime(path.join(worktree, 'tmp', 'story-handoff.md')), planAt);
 
+  // 지우는 것은 이전에 가져온 기록뿐이다. link 만 해 둔 디렉터리(Plan 없음)는 그대로 두고 그 안에 등록한다
   if (fs.existsSync(dir)) {
     if (!ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (old?.source === 'imported') fs.rmSync(dir, { recursive: true, force: true });
   }
   const input = { intent: intent || task?.name || path.basename(worktree), steps };
   if (handoff?.story?.title) input.story = handoff.story.title;

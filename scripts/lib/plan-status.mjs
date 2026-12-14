@@ -175,6 +175,7 @@ export function initPlan(dir, input, now = new Date()) {
   // wbs import 로 추정한 기록은 에이전트가 직접 등록하면 대체한다(활동 기준 등 meta 는 남기고 source 표시만 지운다)
   const meta = readJson(path.join(dir, 'meta.json'));
   if (meta?.source === 'imported') {
+    if (!isInsideStore(dir)) fail(dir + ' 은(는) 중앙 저장소 밖이라 가져온 기록을 대체하지 않습니다');
     for (const p of planFiles(dir)) fs.rmSync(p.file);
     fs.rmSync(path.join(dir, 'status'), { recursive: true, force: true });
     const { source: _s, imported_at: _i, ...rest } = meta;
