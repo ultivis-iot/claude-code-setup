@@ -307,11 +307,11 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   for (const l of lines) assert.ok(tui.cellWidth(l) <= 150, '한 줄이 화면 폭을 넘는다: ' + l);
   let text = lines.join('\n');
   assert.match(text, /Story 1 · Task 2 · 주의 1/);
-  assert.match(text, /▾ 인증 개편 +■·· +0\/3 +wt-a › s1/, 'Story 행: 단계 막대와 현재 단계');
-  assert.match(text, /▾ wt-a {2}#7 +■·· +0\/3 +s1 한글 제목이 긴 분석 단계 /, 'Task 행: 칸 하나가 Step 하나');
+  assert.match(text, /▾ 인증 개편 +■+ ·+ ·+ +0\/3 +wt-a › s1/, 'Story 행: 단계 막대와 현재 단계');
+  assert.match(text, /▾ wt-a {2}#7 +■+ ·+ ·+ +0\/3 +s1 한글 제목이 긴 분석 단계 /, 'Task 행: 칸 하나가 Step 하나');
   assert.match(text, /■ s1 {2}한글 제목이 긴 분석 단계 +막힘 .*backend .*판단: 인증 방식 결정 필요/);
   assert.match(text, /· s2 {2}구현 +대기 .*선행: s1/);
-  assert.match(text, /▸ \(Story 없음\) +█ +1\/1 +완료/, '끝난 Story 는 접혀서 시작한다');
+  assert.match(text, /▸ \(Story 없음\) +█+ +1\/1 +완료/, '끝난 Story 는 접혀서 시작한다');
   assert.doesNotMatch(text, /x1 끝난 작업/);
   // Task 행을 고르면 하단에 단계 흐름(선행 관계 층)이 나온다
   let rows = tui.buildRows(tasks, state);
@@ -322,6 +322,9 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.deepEqual(tui.flowLayers(tasks[0].steps).map((l) => l.map((s) => s.id)), [['s1'], ['s2', 's3']]);
   // 막대가 폭을 넘으면 앞쪽 완료 구간을 줄인다
   const many = Array.from({ length: 30 }, (_, i) => ({ state: i < 20 ? 'DONE' : i === 20 ? 'IN_PROGRESS' : 'PENDING' }));
+  // 여유가 있으면 Step 마다 넓게(최대 4칸), 색을 쓰면 상태를 색으로 구분하는 막대로 그린다
+  assert.deepEqual(tui.segments([{ state: 'DONE' }, { state: 'PENDING' }], 20), [['███ ', 'green'], ['··· ', 'dim']]);
+  assert.deepEqual(tui.segments([{ state: 'IN_PROGRESS' }], 3, { color: true }), [['██ ', 'yellow']]);
   const seg = tui.segments(many, 15);
   assert.equal(seg[0][0], '█×20');
   assert.ok(seg.reduce((n, [x]) => n + x.length, 0) <= 15);
@@ -381,6 +384,21 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(ps.currentPlan(rv).story, 'B');
   assert.equal(ps.revisePlan(rv, { intent: 'i', steps: [{ id: 'k', title: 'K', detail: '바뀜' }] }, { reason: '내용 변경', now: at(2) }).plan.approval, 'proposed');
   raises(() => ps.initPlan(fresh(), { intent: 'i', story: 3, steps: [{ id: 'k', title: 'K', detail: 1 }] }), /story 는 문자열[\s\S]*detail 는 문자열/);
+  // 메모는 끝난 Step 의 경과와 담당을 바꾸지 않는다. --agent 는 작성자(by)로만 남는다
+  const nd = fresh();
+  ps.initPlan(nd, { intent: 'i', steps: [{ id: 'k', title: 'K', agent: 'main' }, { id: 'm', title: 'M' }] }, at(0));
+  ps.transition(nd, { stepId: 'k', to: 'IN_PROGRESS', now: at(0) });
+  ps.transition(nd, { stepId: 'k', to: 'DONE', now: at(5) });
+  ps.transition(nd, { stepId: 'm', to: 'IN_PROGRESS', now: at(5) });
+  ps.noteStep(nd, { stepId: 'k', note: '나중 메모', now: at(120) });
+  ps.noteStep(nd, { stepId: 'm', note: '다른 에이전트 메모', agent: 'qa', now: at(121) });
+  const ndInfo = ps.analyze(nd, { now: at(122) });
+  assert.equal(ndInfo.steps.find((x) => x.id === 'k').took_minutes, 5);
+  assert.equal(ndInfo.steps.find((x) => x.id === 'm').agent, 'main');
+  assert.equal(ps.readStatuses(nd).flatMap((x) => x.events).find((e) => e.note === '다른 에이전트 메모').by, 'qa');
+  assert.ok(!existsSync(path.join(nd, 'status', 'qa.json')));
+  // 80열에서도 주의 / 사유 열이 남는다
+  assert.match(tui.render(tasks, tui.initState(), { ...opts, width: 80 }).join('\n'), /판단: /);
   // CLI step note
   const noteRun = spawnSync(process.execPath, [cli, '--dir', a, 'step', 'note', 's2', '--note', '착수 전 메모'], { encoding: 'utf8' });
   assert.equal(noteRun.status, 0, noteRun.stderr);

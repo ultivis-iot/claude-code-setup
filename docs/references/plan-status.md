@@ -44,7 +44,7 @@ plan-status step start s1                         # PENDING → IN_PROGRESS (선
 plan-status step done s1 [--note 메모]
 plan-status step fail s1                          # 다시 start 하면 시도 횟수 증가
 plan-status step block s1 --type decision --reason "인증 방식 결정 필요"
-plan-status step note s1 --note "조사 끝, 구현 시작 전"   # 상태는 그대로 두고 진행 메모만 남김
+plan-status step note s1 --note "조사 끝, 구현 시작 전"   # 상태·담당·경과는 그대로 두고 메모만 남김(--agent 는 작성자로 기록)
 plan-status revise --file plan.json --reason 사유 [--approve]
 plan-status approve 3 | reject 3
 plan-status touch                                 # 활동 시각 갱신(Hook 용)
@@ -98,7 +98,7 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 `plan-status tui` 는 모든 Task 를 `Story → Task → Step` 표로 보여주고 1초마다 다시 읽는다. Story 는 Plan 의 `story` 값으로 묶고, 값이 없는 Task 는 `(Story 없음)` 아래에 둔다.
 
 - 열: 항목, 단계 진행, 현재 단계, 담당, 경과, 주의 / 사유.
-- 단계 진행 막대는 칸 하나가 Step 하나(Plan 순서)다. `█` 완료, `▶` 진행 중, `■` 막힘·실패, `·` 대기. Story 행은 하위 Task 의 칸을 이어 붙인다. 폭을 넘으면 앞쪽 완료 구간을 `█×N` 으로 줄인다.
+- 단계 진행 막대는 칸 하나가 Step 하나(Plan 순서)다. 폭에 여유가 있으면 Step 마다 최대 4칸으로 넓힌다. 색을 쓰는 터미널에서는 막대 색(초록 완료, 노랑 진행 중, 빨강 막힘·실패, 회색 `░` 대기)으로, 색이 없으면(`NO_COLOR`) 기호(`█` 완료, `▶` 진행 중, `■` 막힘·실패, `·` 대기)로 구분한다. Story 행은 하위 Task 의 칸을 이어 붙인다. 폭을 넘으면 앞쪽 완료 구간을 `█×N` 으로 줄인다.
 - 현재 단계는 진행 중·막힘·실패인 첫 Step 과 나머지 개수(`외 N`)다. 없으면 `다음:` Step, `완료`, `(시작 전)` 중 하나.
 - 하단에는 선택한 Task 의 단계 흐름(`depends_on` 깊이로 나눈 층, 예: `db → api → [pg · e2e · doc]`)과 진행 중인 Step 이 나온다. Story 를 고르면 Task 별 막대가 나온다.
 - Step 행에서 Enter(또는 →)를 누르면 상세 화면이 열린다. 상태·담당·경과·선행·시도 횟수, 내용(`detail`), 완료 기준(`verify`), 막힌 사유, 기록(시작·완료·막힘과 `step note` 메모, 로컬 시각)을 보여준다. ↑↓ 스크롤, Esc·← 목록.

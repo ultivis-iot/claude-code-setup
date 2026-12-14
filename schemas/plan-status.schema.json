@@ -63,6 +63,10 @@
         "updated_at": {
           "type": "string"
         },
+        "finished_at": {
+          "type": "string",
+          "description": "DONE 전이 시각. 경과 시간 계산에 쓴다"
+        },
         "attempts": {
           "type": "integer",
           "minimum": 0
@@ -127,6 +131,10 @@
         },
         "note": {
           "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "description": "step note 를 담당이 아닌 에이전트가 남겼을 때 그 이름"
         }
       }
     }

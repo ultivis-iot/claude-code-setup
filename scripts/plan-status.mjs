@@ -26,7 +26,7 @@ Step 상태 (에이전트용)
 조회
   list [--json]                            모든 Task 한 줄 요약
   show [--json]                            현재 Task 의 트리·주의 필요 항목
-  tui [--once]                             모든 Task 를 트리로 보는 TUI (--once: 한 화면만 출력)
+  tui [--once]                             Story → Task → Step 표와 Step 상세 TUI (--once: 한 화면만 출력)
   prune [--days 30] [--include-stopped] [--yes]
                                            끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
 공통: --store 경로(중앙 저장소 재정의, 또는 PLAN_STATUS_STORE)

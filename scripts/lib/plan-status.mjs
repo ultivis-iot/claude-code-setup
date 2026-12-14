@@ -273,6 +273,7 @@ function transitionLocked(dir, { stepId, to, agent, type, reason, note, now = ne
     if (from === 'FAILED') entry.attempts += 1;
   }
   if (to === 'FAILED') entry.attempts += 1;
+  if (to === 'DONE') entry.finished_at = at;
   if (to === 'BLOCKED') entry.blocker = { type, reason: String(reason).trim(), since: at };
   if (note) entry.note = note;
   status.steps[stepId] = entry;
@@ -281,7 +282,8 @@ function transitionLocked(dir, { stepId, to, agent, type, reason, note, now = ne
   touch(dir, now);
   return entry;
 }
-// 상태를 바꾸지 않고 메모만 남긴다. 이벤트는 from 과 to 가 같은 현재 상태로 기록한다.
+// 상태·담당·시각을 바꾸지 않고 메모만 남긴다. 메모는 현재 담당의 파일에 쓰고, --agent 는 이벤트의 작성자(by)로만 남긴다.
+// 이벤트는 from 과 to 가 같은 현재 상태로 기록한다.
 export function noteStep(dir, options) { return withLock(dir, () => noteStepLocked(dir, options)); }
 function noteStepLocked(dir, { stepId, agent, note, now = new Date() }) {
   const plan = currentPlan(dir);
@@ -290,14 +292,14 @@ function noteStepLocked(dir, { stepId, agent, note, now = new Date() }) {
   if (!step) fail('현재 개정(r' + plan.revision + ') 에 없는 Step 입니다: ' + stepId);
   if (!note || !String(note).trim()) fail('메모(--note) 가 필요합니다');
   const previous = mergedSteps(dir)[stepId];
-  const owner = agent || previous?.agent || step.agent || 'main';
+  const owner = previous?.agent || step.agent || 'main';
   const file = statusFile(dir, owner);
   const status = readJson(file) || { schema_version: 1, agent_id: owner, steps: {}, events: [] };
   const at = now.toISOString();
   const state = previous?.state || 'PENDING';
   const { agent: _ignored, ...kept } = previous || {};
-  status.steps[stepId] = { ...(previous ? kept : { state, started_at: null, attempts: 0 }), updated_at: at, note: String(note).trim() };
-  status.events.push({ at, step: stepId, from: state, to: state, note: String(note).trim() });
+  status.steps[stepId] = { ...(previous ? kept : { state, started_at: null, attempts: 0, updated_at: at }), note: String(note).trim() };
+  status.events.push({ at, step: stepId, from: state, to: state, note: String(note).trim(), ...(agent && agent !== owner ? { by: agent } : {}) });
   atomicWrite(file, status);
   touch(dir, now);
   return status.steps[stepId];
@@ -370,7 +372,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
     }
     if (state === 'BLOCKED') flags.push(entry.blocker?.type === 'decision' ? 'needs-decision' : 'blocked');
     if (state === 'FAILED') flags.push('failed');
-    const took = entry.started_at ? ((state === 'DONE' ? new Date(entry.updated_at) : now) - new Date(entry.started_at)) / 60000 : null;
+    const took = entry.started_at ? ((state === 'DONE' ? new Date(entry.finished_at || entry.updated_at) : now) - new Date(entry.started_at)) / 60000 : null;
     return { id: s.id, title: s.title, detail: s.detail || null, verify: s.verify || null, took_minutes: took === null ? null : Math.max(0, Math.round(took)), agent: entry.agent || s.agent || 'main', state, depends_on: s.depends_on, est_minutes: s.est_minutes || null, elapsed_minutes: elapsed === null ? null : Math.round(elapsed), attempts: entry.attempts || 0, blocker: entry.blocker || null, note: entry.note || null, flags };
   });
   const done = steps.filter((s) => s.state === 'DONE').length;
