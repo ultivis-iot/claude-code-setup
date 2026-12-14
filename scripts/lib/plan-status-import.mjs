@@ -82,9 +82,13 @@ export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRo
 
 function derive(dir, meta, { now, store, pullRequest }) {
   const worktree = typeof meta.worktree_path === 'string' ? meta.worktree_path : null;
-  const alive = !!worktree && fs.existsSync(worktree);
+  // 같은 경로를 다른 브랜치의 worktree 가 다시 쓰면 그 worktree 는 이 기록의 작업이 아니다. 없는 것으로 보고 기록된 브랜치의 PR 만 본다
+  const recorded = text(meta.branch) || '';
+  const exists = !!worktree && fs.existsSync(worktree);
+  const current = exists ? ps.currentBranch(worktree) : '';
+  const alive = exists && !(recorded && current && current !== recorded);
   const tmp = (name) => (alive ? path.join(worktree, 'tmp', name) : null);
-  const branch = (alive ? ps.currentBranch(worktree) : '') || text(meta.branch) || '';
+  const branch = (alive ? current : '') || recorded;
   const planDoc = tmp('current-plan.md');
   const docText = planDoc ? readText(planDoc) : null;
   const { intent, ranges } = docText ? parsePlanDoc(docText) : { intent: '', ranges: [] };
@@ -154,5 +158,5 @@ function derive(dir, meta, { now, store, pullRequest }) {
     task: issueUrl ? { issue_url: issueUrl, ...(text(task?.name) ? { title: text(task.name) } : {}) } : {},
     steps: steps.map((s) => ({ id: s.id, title: s.title, depends_on: s.depends_on || [], ...(s.detail ? { detail: s.detail } : {}) })),
   };
-  return { plan, merged, phase };
+  return { plan, merged, phase, alive };
 }

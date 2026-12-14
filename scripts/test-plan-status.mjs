@@ -1067,5 +1067,32 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.ok(merge.reasons.some((m) => /삭제.*\ba\b/.test(m)), '병합 항목은 분할 근거가 아니다: ' + merge.reasons);
 }
 
+// 4라운드 Spec: 가져온 기록의 경로를 다른 브랜치 worktree 가 다시 쓰면 새 worktree 상태로 추정하지 않는다
+{
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const imp = await import('./lib/plan-status-import.mjs');
+  const store = path.join(temporary, 'r4-store');
+  const repo = path.join(temporary, 'r4-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const wt = path.join(temporary, 'r4-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', '7-feat', wt);
+  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n첫 작업\n\n## 범위\n\n1. 하나\n');
+  assert.ok(imp.importWorktree(wt, { store, pullRequest: () => null }).phase, '가져온다');
+  git(repo, 'worktree', 'remove', '--force', wt);
+  git(repo, 'worktree', 'add', '-q', '-b', '8-other', wt);
+  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n둘째 작업\n\n## 범위\n\n1. 가\n2. 나\n3. 다\n');
+  const seen = [];
+  const task = ps.listTasks(store, { pullRequest: (_w, b) => { seen.push(b); return null; } }).find((x) => x.key === 'r4-repo/r4-wt');
+  assert.ok(task, '목록에 있다');
+  assert.equal(task.alive, false, '다른 브랜치 worktree 는 이 기록의 작업이 아니다');
+  assert.notEqual(task.intent, '둘째 작업', '새 worktree 의 Plan 문서를 읽지 않는다');
+  assert.ok(seen.every((b) => b === '7-feat'), '기록된 브랜치의 PR 만 조회한다: ' + seen.join(','));
+}
+
 rmSync(temporary, { recursive: true, force: true });
 console.log('plan-status 테스트 통과');

@@ -270,6 +270,7 @@ function initPlanLocked(dir, input, now, context) {
     if (!isInsideStore(dir)) fail(dir + ' 은(는) 중앙 저장소 밖이라 가져온 기록을 대체하지 않습니다');
     for (const p of planFiles(dir)) fs.rmSync(p.file);
     fs.rmSync(path.join(dir, 'status'), { recursive: true, force: true });
+    fs.rmSync(path.join(dir, 'pr-cache.json'), { force: true });
     const { source: _s, imported_at: _i, ...rest } = meta;
     atomicWrite(path.join(dir, 'meta.json'), rest);
   }
@@ -481,7 +482,9 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   const meta = readJson(path.join(dir, 'meta.json')) || {};
   if (meta.source === 'imported') {
     const derived = deriveImported(dir, meta, { now, store, ...(pullRequest ? { pullRequest } : {}) });
-    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta, touched: null, now, thresholds }), source: 'imported', phase: derived.phase };
+    // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
+    const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
+    return { ...summarize({ plan: derived.plan, plans: [derived.plan], merged: derived.merged, meta: seen, touched: null, now, thresholds }), source: 'imported', phase: derived.phase, alive: derived.alive };
   }
   const plan = currentPlan(dir);
   if (!plan) return null;
@@ -546,7 +549,7 @@ export function listTasks(store = storeRoot(), options = {}) {
       const info = analyze(dir, { store, ...options });
       if (!info) continue;
       const meta = readJson(path.join(dir, 'meta.json')) || {};
-      const alive = meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
+      const alive = typeof info.alive === 'boolean' ? info.alive : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
       const complete = info.progress.done === info.progress.total;
       out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
     }
