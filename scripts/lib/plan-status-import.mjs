@@ -40,7 +40,7 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   catch (error) { if (error instanceof ps.PlanStatusError) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' }; throw error; }
   const dir = path.join(parent, path.basename(key));
   if (fs.existsSync(dir) && !ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
-  const branch = run('git', ['branch', '--show-current'], worktree) || '';
+  const branch = ps.currentBranch(worktree);
   // 같은 경로에 다른 브랜치로 만든 worktree 면 이전 작업 기록을 보관하고 새로 가져온다
   ps.archiveIfOtherBranch(dir, branch, now);
   const old = readJson(path.join(dir, 'meta.json'));
