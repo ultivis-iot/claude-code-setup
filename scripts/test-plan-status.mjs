@@ -1225,7 +1225,7 @@ if (process.platform !== 'win32') {
     const took = Date.now() - started;
     assert.ok(took >= imp.GH_TIMEOUT_MS - 500 && took < imp.GH_TIMEOUT_MS + 5000, 'gh 를 5초에 끊는다: ' + took + 'ms');
     const again = Date.now();
-    assert.equal(imp.ghPullRequest(temporary, 'y'), undefined);
+    assert.equal(imp.ghPullRequest(temporary, 'y'), imp.PR_SKIPPED, '대기 중에는 실패가 아니라 조회 생략');
     second = Date.now() - again;
   } finally { process.env.PATH = savedPath; }
   assert.ok(second < 1000, '시간 초과 뒤 1분 동안은 gh 를 부르지 않는다: ' + second + 'ms');
@@ -1369,7 +1369,78 @@ if (process.platform !== 'win32') {
   writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: '22-native', at: nowT.toISOString(), pr: { number: 9, state: 'MERGED', createdAt: nowT.toISOString() } }));
   assert.deepEqual(ps.analyze(nativeDir, { now: later(1000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request, { number: 9, state: 'MERGED', url: null });
 
-  // CLI: list --json·show --json 에 pull_request
+  // 리뷰 지적: 같은 경로를 다른 저장소가 다시 쓰면 그 저장소에서 조회하지 않고 기록된 메인 체크아웃에서 조회한다
+  {
+    const other = path.join(temporary, 'pr-other-repo');
+    mkdirSync(other);
+    git(other, 'init', '-q', '-b', '22-native');
+    git(other, 'config', 'user.email', 't@example.invalid'); git(other, 'config', 'user.name', 't'); git(other, 'config', 'commit.gpgsign', 'false');
+    writeFileSync(path.join(other, 'f'), 'x'); git(other, 'add', '.'); git(other, 'commit', '-qm', 'init');
+    metaOf({ worktree_path: other });
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    const cwds = [];
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: (c) => { cwds.push(c); return prInfo(); } });
+    assert.deepEqual(cwds, [repo], '다른 저장소의 worktree 가 아니라 메인 체크아웃에서 조회한다');
+    // 메인 체크아웃도 없으면 조회하지 않는다
+    metaOf({ worktree_path: other, repo_path: path.join(temporary, 'pr-no-repo') });
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    assert.equal(ps.analyze(nativeDir, { now: nowT, store, pullRequest: () => { throw new Error('조회하면 안 된다'); } }).pull_request, null);
+    // 가져온 기록도 같다: 같은 브랜치 이름이어도 다른 저장소의 worktree 는 이 기록의 것이 아니다
+    git(other, 'checkout', '-q', '-b', '21-imp');
+    const impMetaFile = path.join(store, key, 'meta.json');
+    const impMeta = JSON.parse(readFileSync(impMetaFile, 'utf8'));
+    writeFileSync(impMetaFile, JSON.stringify({ ...impMeta, worktree_path: other }));
+    rmSync(path.join(store, key, 'pr-cache.json'), { force: true });
+    const impCwds = [];
+    const impInfo = ps.analyze(path.join(store, key), { now: later(1), store, pullRequest: (c) => { impCwds.push(c); return prInfo(); } });
+    assert.equal(impInfo.alive, false);
+    assert.deepEqual(impCwds, [impMeta.repo_path]);
+    writeFileSync(impMetaFile, JSON.stringify(impMeta));
+    metaOf({});
+  }
+  // 리뷰 지적: 조회 실패를 쓰기 직전에 다시 읽어, 그 사이 다른 프로세스가 쓴 새 성공 값을 덮지 않는다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    rmSync(cacheFile, { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    const newer = { number: 23, state: 'OPEN', url: 'https://example.invalid/o/r/pull/23', createdAt: nowT.toISOString() };
+    const racing = () => { writeFileSync(cacheFile, JSON.stringify({ branch: '22-native', at: later(61000).toISOString(), pr: newer })); return undefined; };
+    assert.equal(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: racing }).pull_request.number, 23, '다른 프로세스의 새 성공 값을 쓴다');
+    const saved = JSON.parse(readFileSync(cacheFile, 'utf8'));
+    assert.equal(saved.pr.number, 23); assert.equal(saved.at, later(61000).toISOString()); assert.ok(saved.failed_at, '실패도 기록한다');
+    assert.equal(ps.analyze(nativeDir, { now: later(62000), store, pullRequest: () => { throw new Error('캐시를 써야 한다'); } }).pull_request.number, 23);
+  }
+  // 리뷰 지적: 번호·생성 시각이 잘못된 응답은 조회 실패로 보고 직전 성공 값을 지우지 않는다
+  for (const bad of [{ state: 'OPEN', createdAt: nowT.toISOString() }, { number: 0, state: 'OPEN', createdAt: nowT.toISOString() }, { number: '5', state: 'OPEN', createdAt: nowT.toISOString() }, { number: 5, state: 'OPEN', createdAt: null }, { number: 5, state: 'OPEN', createdAt: 'x' }, 'PR', 5]) {
+    rmSync(path.join(nativeDir, 'pr-cache.json'), { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    assert.deepEqual(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => bad }).pull_request, expected, JSON.stringify(bad));
+    assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr.number, 21, '성공 캐시를 바꾸지 않는다: ' + JSON.stringify(bad));
+  }
+  // 리뷰 지적: 조회를 실행하지 않은 Task(전역 대기·시간 상한)는 실패로 기억하지 않아 다음 조회(다른 프로세스 포함)가 바로 조회한다
+  {
+    const cacheFile = path.join(nativeDir, 'pr-cache.json');
+    rmSync(cacheFile, { force: true });
+    ps.analyze(nativeDir, { now: nowT, store, pullRequest: prInfo });
+    assert.deepEqual(ps.analyze(nativeDir, { now: later(61000), store, pullRequest: () => imp.PR_SKIPPED }).pull_request, expected);
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).failed_at, undefined, '생략한 조회는 failed_at 을 남기지 않는다');
+    let calls = 0;
+    const counting = () => { calls++; return prInfo(); };
+    // 목록 한 번의 조회 시간 상한이 이미 지났으면 조회하지 않고 실패로도 기억하지 않는다
+    ps.listTasks(store, { now: later(62000), pullRequest: counting, deadline: Date.now() - 1 });
+    assert.equal(calls, 0, '시간 상한을 넘기면 조회하지 않는다');
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).failed_at, undefined);
+    ps.analyze(nativeDir, { now: later(62000), store, pullRequest: counting });
+    assert.equal(calls, 1, '생략 뒤에는 바로 조회한다');
+    // prune 은 hook 으로 기록한 Task 의 PR 을 조회하지 않는다
+    rmSync(cacheFile, { force: true });
+    const branches = [];
+    ps.prune(store, { now: later(500000), pullRequest: (_c, b) => { branches.push(b); return null; } });
+    assert.equal(branches.includes('22-native'), false, 'prune 은 hook Task 의 PR 을 조회하지 않는다');
+  }
+
+  // CLI: list --json·show --json 에 pull_request. 가짜 gh 가 셸 스크립트라 Windows 에서는 건너뛴다(조회 함수를 주입하는 검증은 위에서 모든 플랫폼에서 한다)
+  if (process.platform !== 'win32') {
   const fakeBin = path.join(temporary, 'pr-fake-gh-bin');
   const prFile = path.join(temporary, 'pr-fake-gh.json');
   mkdirSync(fakeBin);
@@ -1384,6 +1455,17 @@ if (process.platform !== 'win32') {
   assert.deepEqual(listed.find((x) => x.key === 'pr-repo/pr-native-wt').pull_request, cliPr);
   assert.deepEqual(listed.find((x) => x.key === key).pull_request, cliPr);
   assert.deepEqual(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, cliPr);
+  // 리뷰 지적: 배열이 아닌 응답({})은 조회 실패로 보고 직전 성공 값을 지키고, 빈 배열만 PR 없음이다
+  const expire = () => { const c = JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')); writeFileSync(path.join(nativeDir, 'pr-cache.json'), JSON.stringify({ branch: c.branch, at: new Date(Date.now() - 61000).toISOString(), pr: c.pr })); };
+  expire();
+  writeFileSync(prFile, '{}');
+  assert.deepEqual(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, cliPr, '{} 는 PR 없음이 아니다');
+  assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr.number, 41);
+  expire();
+  writeFileSync(prFile, '[]');
+  assert.equal(cliJson('show', '--json', '--dir', nativeDir, '--store', store).pull_request, null, '[] 는 PR 없음');
+  assert.equal(JSON.parse(readFileSync(path.join(nativeDir, 'pr-cache.json'), 'utf8')).pr, null);
+  }
 
   // TUI 의 Task 플랜 화면
   {

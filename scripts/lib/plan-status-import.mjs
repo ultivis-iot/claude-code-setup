@@ -11,6 +11,9 @@ const MAX_RANGE_STEPS = 8;
 export const PR_CACHE_MS = 60000; // PR 조회(gh) 결과를 기록 디렉터리의 pr-cache.json 에 1분 둔다
 const DERIVE_MEMO_MS = 5000; // 같은 프로세스(TUI 1초 갱신)에서 git 조회를 5초에 한 번으로 줄인다
 export const GH_TIMEOUT_MS = 5000; // gh 가 응답하지 않아도 목록·TUI 가 오래 멈추지 않게 PR 조회를 5초에 끊는다
+export const PR_LIST_BUDGET_MS = 10000; // 목록 한 번(listTasks)에서 PR 조회를 새로 시작하는 시간 상한. 넘으면 남은 Task 는 캐시만 쓴다
+// 조회를 실행하지 않음(전역 대기·시간 상한·조회 위치 없음). 실패가 아니라서 실패 기억(failed_at)을 남기지 않는다
+export const PR_SKIPPED = Symbol('pr-skipped');
 const run = (cmd, args, cwd) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? (r.stdout || '').trim() : null; };
 const exitCode = (cmd, args, cwd) => spawnSync(cmd, args, { cwd, stdio: 'ignore' }).status;
 const validDate = (v) => { if (typeof v !== 'string' || !v) return null; const d = new Date(v); return Number.isFinite(d.getTime()) ? d : null; };
@@ -30,15 +33,18 @@ export function parsePlanDoc(doc) {
   return { intent, ranges: items.slice(0, MAX_RANGE_STEPS) };
 }
 
-// 기본 PR 조회: 브랜치의 가장 최근 PR, PR 이 없으면 null, 조회하지 못했으면(gh 없음·실패·시간 초과) undefined.
-// 시간 초과는 SIGKILL 로 끊고(SIGTERM 을 무시하는 gh 래퍼 대비), 그 뒤 1분 동안은 gh 를 부르지 않아 기록이 많아도 한 번만 기다린다.
+// 기본 PR 조회: 브랜치의 가장 최근 PR, PR 이 없으면(빈 배열) null, 조회하지 못했으면(gh 없음·실패·시간 초과·배열이 아닌 응답) undefined.
+// 시간 초과는 SIGKILL 로 끊고(SIGTERM 을 무시하는 gh 래퍼 대비), 그 뒤 1분 동안은 gh 를 부르지 않고 PR_SKIPPED 를 돌려준다(기록이 많아도 한 번만 기다린다).
 let ghDownUntil = 0;
 export function ghPullRequest(cwd, branch) {
-  if (Date.now() < ghDownUntil) return undefined;
+  if (Date.now() < ghDownUntil) return PR_SKIPPED;
   const r = spawnSync('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,createdAt,mergedAt'], { cwd, encoding: 'utf8', timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
   if (r.error?.code === 'ETIMEDOUT' || r.signal) { ghDownUntil = Date.now() + PR_CACHE_MS; return undefined; }
   if (r.status !== 0) return undefined;
-  try { return JSON.parse(r.stdout)[0] || null; } catch { return undefined; }
+  let list;
+  try { list = JSON.parse(r.stdout); } catch { return undefined; }
+  if (!Array.isArray(list)) return undefined;
+  return list.length ? list[0] : null;
 }
 
 // 등록: 기록 디렉터리에 meta.json 만 쓴다. 다시 실행하면 등록 정보만 갱신한다.
@@ -60,36 +66,44 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
 
 // PR 조회 결과를 1분 캐시한다. 캐시 파일은 중앙 저장소 안일 때만 쓰고, 읽기·쓰기 실패는 무시한다.
 // 조회하지 못하면(undefined·예외·쓸 수 없는 응답) 실패를 failed_at 으로 1분 기억하고 마지막으로 확인한 결과를 쓴다. 확인한 적도 없으면 known: false 다.
-export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) {
+// 조회를 실행하지 않았으면(PR_SKIPPED, deadline 을 넘김) 실패로 기억하지 않는다. deadline 은 실제 시계(Date.now()) 기준이다.
+const PR_STATES = ['OPEN', 'CLOSED', 'MERGED'];
+// 캐시에 둘 수 있는 PR: 양의 정수 번호, 알려진 상태, 유효한 생성 시각 문자열
+export function usablePullRequest(pr) {
+  return !!pr && typeof pr === 'object' && Number.isInteger(pr.number) && pr.number > 0 && PR_STATES.includes(pr.state) && !!validDate(pr.createdAt);
+}
+function writeCache(file, value) {
+  const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
+  try { fs.writeFileSync(temp, JSON.stringify(value) + '\n'); fs.renameSync(temp, file); }
+  catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
+}
+const successOf = (cached, branch) => (cached && cached.branch === branch && typeof cached.at === 'string' && validDate(cached.at) ? { at: cached.at, pr: cached.pr || null } : null);
+export function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest, deadline }) {
   const file = path.join(dir, 'pr-cache.json');
   const cached = readJson(file);
   const sameBranch = cached && cached.branch === branch;
   const age = cached && typeof cached.at === 'string' ? now - new Date(cached.at) : NaN;
   if (sameBranch && age >= 0 && age < PR_CACHE_MS) return { pr: cached.pr || null, known: true };
   // 마지막 성공 결과(있으면)와 확인 여부. 조회가 실패하면 이 값을 쓴다
-  const last = () => (sameBranch && typeof cached.at === 'string' ? { pr: cached.pr || null, known: true } : { pr: null, known: false });
+  const lastOf = (c) => { const s = successOf(c, branch); return s ? { pr: s.pr, known: true } : { pr: null, known: false }; };
   // 조회 실패도 브랜치·조회 위치별로 1분 기억해 gh 가 계속 실패해도(remote 없음·인증 만료) TUI 갱신마다 다시 부르지 않는다
   const failedAge = sameBranch && cached.failed_cwd === cwd && typeof cached.failed_at === 'string' ? now - new Date(cached.failed_at) : NaN;
-  if (failedAge >= 0 && failedAge < PR_CACHE_MS) return last();
+  if (failedAge >= 0 && failedAge < PR_CACHE_MS) return lastOf(cached);
+  // 목록 한 번의 조회 시간 상한을 넘겼으면 조회하지 않는다(실패로 기억하지 않음)
+  if (typeof deadline === 'number' && Date.now() >= deadline) return lastOf(cached);
   let pr;
   try { pr = pullRequest(cwd, branch); } catch { pr = undefined; }
-  // 쓸 수 없는 응답(state 가 OPEN·CLOSED·MERGED 가 아니거나 생성 시각이 없음)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
-  if (pr && !(Number.isFinite(new Date(pr.createdAt).getTime()) && ['OPEN', 'CLOSED', 'MERGED'].includes(pr.state))) pr = undefined;
+  if (pr === PR_SKIPPED) return lastOf(cached);
+  // 쓸 수 없는 응답(번호·상태·생성 시각이 잘못됨)은 PR 없음이 아니라 조회 실패로 본다(직전 성공 값을 지우지 않는다)
+  if (pr !== null && pr !== undefined && !usablePullRequest(pr)) pr = undefined;
+  const inside = ps.isInsideStore(dir, store);
   if (pr === undefined) {
-    if (ps.isInsideStore(dir, store)) {
-      const kept = sameBranch ? { at: cached.at, pr: cached.pr } : {};
-      const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
-      try { fs.writeFileSync(temp, JSON.stringify({ branch, ...kept, failed_at: now.toISOString(), failed_cwd: cwd }) + '\n'); fs.renameSync(temp, file); }
-      catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
-    }
-    return last();
+    // 조회하는 동안 다른 프로세스가 새 성공 결과를 썼을 수 있어, 쓰기 직전에 다시 읽어 그 성공 값을 보존한다
+    const latest = readJson(file);
+    if (inside) writeCache(file, { branch, ...(successOf(latest, branch) || {}), failed_at: now.toISOString(), failed_cwd: cwd });
+    return lastOf(latest);
   }
-  pr = pr || null;
-  if (ps.isInsideStore(dir, store)) {
-    const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
-    try { fs.writeFileSync(temp, JSON.stringify({ branch, at: now.toISOString(), pr }) + '\n'); fs.renameSync(temp, file); }
-    catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
-  }
+  if (inside) writeCache(file, { branch, at: now.toISOString(), pr });
   return { pr, known: true };
 }
 
@@ -100,11 +114,35 @@ export function pullRequestRef(pr) {
 
 // hook 으로 기록한(source 가 imported 가 아닌) Task 의 PR. meta 에 branch 와 조회할 곳(worktree, 없으면 메인 체크아웃)이 있어야 조회하고,
 // 가져온 기록과 같은 1분 캐시·5초 시간 제한·실패 시 마지막 캐시를 쓴다. gh 를 쓸 수 없으면 null.
-export function nativePullRequest(dir, meta, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest } = {}) {
+// worktree 경로를 다른 저장소가 다시 쓸 수 있어, worktree 는 기록된 메인 체크아웃과 Git 공용 디렉터리가 같을 때만 조회 위치로 쓴다.
+// 확인할 수 없으면 메인 체크아웃, 그것도 없으면 gh 를 부르지 않고 마지막 캐시만 쓴다.
+export function nativePullRequest(dir, meta, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest, deadline } = {}) {
   const branch = text(meta.branch);
-  const cwd = [meta.worktree_path, meta.repo_path].find((p) => typeof p === 'string' && p && fs.existsSync(p)) || null;
-  if (!branch || !cwd) return null;
-  return pullRequestRef(cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }).pr);
+  if (!branch) return null;
+  const cwd = lookupDir(meta.worktree_path, meta.repo_path);
+  return pullRequestRef(cachedPullRequest(dir, { cwd, branch, now, store, deadline, pullRequest: cwd ? pullRequest : () => PR_SKIPPED }).pr);
+}
+
+// 경로의 Git 공용 디렉터리(실제 경로). 같은 프로세스에서 5초 동안 기억한다(TUI 1초 갱신)
+const commonMemo = new Map();
+export function gitCommonDir(p) {
+  const hit = commonMemo.get(p);
+  if (hit && Date.now() - hit.at < DERIVE_MEMO_MS) return hit.value;
+  const out = run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], p);
+  let value = null;
+  if (out) { try { value = fs.realpathSync(out); } catch { value = null; } }
+  commonMemo.set(p, { at: Date.now(), value });
+  return value;
+}
+// 조회 위치: 기록된 메인 체크아웃과 같은 저장소인 worktree, 아니면 메인 체크아웃, 둘 다 없으면 null
+function lookupDir(worktree, repoPath) {
+  const exists = (p) => typeof p === 'string' && p && fs.existsSync(p);
+  const repo = exists(repoPath) ? repoPath : null;
+  if (exists(worktree) && repo) {
+    const common = gitCommonDir(worktree);
+    if (common && common === gitCommonDir(repo)) return worktree;
+  }
+  return repo;
 }
 
 // 관찰한 마지막 활동 시각을 기록 디렉터리의 seen.json 에 남긴다(worktree 가 사라진 뒤에도 prune 이 그 시각을 쓰게). 더 늦을 때만 쓴다.
@@ -124,23 +162,25 @@ function rememberSeen(dir, store, iso) {
 // 가져온 기록의 Plan(개정 1)·Step 상태·단계 이름을 메모리에서 만든다. 저장하지 않는다.
 // worktree 가 사라졌으면 파일·커밋은 보지 못하고, PR 은 메인 체크아웃에서 기록된 브랜치로 조회한다.
 const memo = new Map();
-export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest } = {}) {
+export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest, deadline } = {}) {
   const memoKey = JSON.stringify(meta);
   const hit = memo.get(dir);
   if (hit && hit.memoKey === memoKey && hit.pullRequest === pullRequest && now - hit.at >= 0 && now - hit.at < DERIVE_MEMO_MS) return hit.value;
-  const value = derive(dir, meta, { now, store, pullRequest });
+  const value = derive(dir, meta, { now, store, pullRequest, deadline });
   memo.set(dir, { at: now, memoKey, pullRequest, value });
   return value;
 }
 
-function derive(dir, meta, { now, store, pullRequest }) {
+function derive(dir, meta, { now, store, pullRequest, deadline }) {
   const worktree = typeof meta.worktree_path === 'string' ? meta.worktree_path : null;
   // 같은 경로를 다른 브랜치의 worktree 가 다시 쓰면 그 worktree 는 이 기록의 작업이 아니다. 없는 것으로 보고 기록된 브랜치의 PR 만 본다
   const recorded = text(meta.branch) || '';
   const exists = !!worktree && fs.existsSync(worktree);
   const current = exists ? ps.currentBranch(worktree) : '';
-  // 브랜치가 기록돼 있으면 지금 브랜치가 정확히 같을 때만(detached HEAD 포함 다른 경우는 모두 아님) 이 기록의 worktree 로 본다
-  const alive = exists && (!recorded || current === recorded);
+  // 브랜치가 기록돼 있으면 지금 브랜치가 정확히 같을 때만(detached HEAD 포함 다른 경우는 모두 아님) 이 기록의 worktree 로 본다.
+  // 같은 경로에 다른 저장소를 체크아웃한 경우를 막으려고, 기록된 메인 체크아웃이 있으면 Git 공용 디렉터리도 같아야 한다
+  const repoAlive = typeof meta.repo_path === 'string' && !!meta.repo_path && fs.existsSync(meta.repo_path);
+  const alive = exists && (!recorded || current === recorded) && (!repoAlive || (!!gitCommonDir(worktree) && gitCommonDir(worktree) === gitCommonDir(meta.repo_path)));
   const tmp = (name) => (alive ? path.join(worktree, 'tmp', name) : null);
   const branch = (alive ? current : '') || recorded;
   const planDoc = tmp('current-plan.md');
@@ -169,7 +209,7 @@ function derive(dir, meta, { now, store, pullRequest }) {
   const earliest = (...dates) => dates.filter((d) => d && Number.isFinite(d.getTime())).sort((a, b) => a - b)[0] || null;
   const cwd = alive ? worktree : typeof meta.repo_path === 'string' && fs.existsSync(meta.repo_path) ? meta.repo_path : null;
   // 조회할 곳(worktree·메인 체크아웃)이 모두 사라졌으면 gh 는 부르지 않고 마지막으로 확인한 결과만 쓴다
-  const lookup = branch ? cachedPullRequest(dir, { cwd, branch, now, store, pullRequest: cwd ? pullRequest : () => undefined }) : { pr: null, known: true };
+  const lookup = branch ? cachedPullRequest(dir, { cwd, branch, now, store, deadline, pullRequest: cwd ? pullRequest : () => PR_SKIPPED }) : { pr: null, known: true };
   const pr = lookup.pr;
   const prAt = pr ? new Date(pr.createdAt) : null;
   // 병합 시각은 유효하고 PR 생성 이후일 때만 쓴다(리뷰 종료와 마지막 활동이 같은 값을 쓴다)

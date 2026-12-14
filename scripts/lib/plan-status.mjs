@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { deriveImported, nativePullRequest, pullRequestRef } from './plan-status-import.mjs';
+import { deriveImported, nativePullRequest, pullRequestRef, PR_LIST_BUDGET_MS } from './plan-status-import.mjs';
 
 export const BLOCK_TYPES = ['decision', 'dependency', 'external', 'error'];
 export const DEFAULT_THRESHOLDS = { stallMinutes: 10, longMinutes: 30 };
@@ -478,11 +478,14 @@ export function loadThresholds(dir) {
   return { ...DEFAULT_THRESHOLDS };
 }
 // 기록 하나의 진행률·주의 필요 항목. 가져온 기록(source: imported)은 저장된 상태 대신 worktree·git·PR 에서 그때그때 추정한다
-// (options.pullRequest: PR 조회 함수 교체, options.store: PR 캐시를 쓸 중앙 저장소).
-export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), pullRequest } = {}) {
+// (options.pullRequest: PR 조회 함수 교체, options.store: PR 캐시를 쓸 중앙 저장소,
+//  options.deadline: 이 시각(Date.now() 기준 ms)이 지나면 PR 을 새로 조회하지 않고 캐시만 쓴다,
+//  options.nativePr: false 면 hook 으로 기록한 Task 의 PR 은 조회하지 않는다(pull_request: null)).
+export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), pullRequest, deadline, nativePr = true } = {}) {
   const meta = readJson(path.join(dir, 'meta.json')) || {};
+  const prOptions = { now, store, deadline, ...(pullRequest ? { pullRequest } : {}) };
   if (meta.source === 'imported') {
-    const derived = deriveImported(dir, meta, { now, store, ...(pullRequest ? { pullRequest } : {}) });
+    const derived = deriveImported(dir, meta, prOptions);
     // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
     const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
     // 예전 형식(가져올 때 Plan·상태를 저장하던 때)의 기록은 worktree 를 더 읽을 수 없고 PR 도 병합되지 않았으면 저장된 Plan·상태를 보여 준다.
@@ -498,7 +501,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   }
   const plan = currentPlan(dir);
   if (!plan) return null;
-  return { ...summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds }), pull_request: nativePullRequest(dir, meta, { now, store, ...(pullRequest ? { pullRequest } : {}) }) };
+  return { ...summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds }), pull_request: nativePr ? nativePullRequest(dir, meta, prOptions) : null };
 }
 function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
   const source = meta.activity_source || 'hook';
@@ -531,9 +534,10 @@ function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
 // ---- 정리 ----
 // 끝난(또는 worktree 가 지워진 채 멈춘) Task 기록 중 마지막 활동이 days 일보다 오래된 것을 고른다. apply 일 때만 지운다.
 // 가져온 기록 중 PR 을 한 번도 확인하지 못한 것(gh 실패·시간 초과)은 병합 여부를 몰라 고르지 않는다.
+// hook 으로 기록한 Task 는 저장된 상태로만 고르므로 PR 을 조회하지 않는다.
 export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date(), pullRequest } = {}) {
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
-  const picked = listTasks(store, { now, ...(pullRequest ? { pullRequest } : {}) }).filter((t) => {
+  const picked = listTasks(store, { now, nativePr: false, ...(pullRequest ? { pullRequest } : {}) }).filter((t) => {
     if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
@@ -549,7 +553,9 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
 }
 
 // ---- 목록 ----
+// PR 조회는 목록 한 번에 PR_LIST_BUDGET_MS 안에서만 새로 시작한다(options.deadline 으로 바꿀 수 있음). 넘으면 남은 Task 는 캐시를 쓴다.
 export function listTasks(store = storeRoot(), options = {}) {
+  options = { deadline: Date.now() + PR_LIST_BUDGET_MS, ...options };
   const out = [];
   let repos = [];
   // . 으로 시작하는 이름(잠금 파일 등)은 기록이 아니다
