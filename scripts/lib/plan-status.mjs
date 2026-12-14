@@ -38,6 +38,23 @@ function readJson(file) {
   catch (error) { if (error.code === 'ENOENT') return null; fail(file + ' 을(를) 읽을 수 없습니다: ' + error.message); }
 }
 
+// 같은 worktree 안의 상태 변경(read-modify-write)을 직렬화한다. 오래된 잠금(10초)은 지운다.
+function withLock(dir, fn) {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, '.lock');
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(lock, 'wx')); break; }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 10000) { fs.unlinkSync(lock); continue; } } catch { /* 다른 프로세스가 방금 풀었음 */ }
+      if (Date.now() > deadline) fail(lock + ' 잠금을 5초 안에 얻지 못했습니다');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    }
+  }
+  try { return fn(); } finally { try { fs.unlinkSync(lock); } catch { /* 이미 없음 */ } }
+}
+
 // ---- 검증 ----
 export function validatePlanInput(input) {
   const errors = [];
@@ -87,6 +104,7 @@ export function resolveKey(worktree) {
 export function link(worktree, { store = storeRoot() } = {}) {
   worktree = fs.realpathSync(worktree);
   const { repoPath, key } = resolveKey(worktree);
+  if (fs.realpathSync(repoPath) === worktree) fail('메인 체크아웃(또는 git worktree 가 아닌 곳)에는 연결하지 않습니다. 작업 worktree 에서 실행하세요: ' + worktree);
   const dir = path.join(store, key);
   fs.mkdirSync(dir, { recursive: true });
   const metaFile = path.join(dir, 'meta.json');
@@ -148,14 +166,18 @@ export function classifyRevision(previous, nextSteps) {
   const added = [...after.keys()].filter((id) => !before.has(id));
   const reasons = [];
   for (const [id, step] of after) if (before.has(id) && (before.get(id).title !== step.title || (before.get(id).verify || '') !== (step.verify || ''))) reasons.push('문구 변경: ' + id);
-  const replacedBy = new Set(added.flatMap((id) => after.get(id).replaces || []));
-  const unmatchedRemoved = removed.filter((id) => !replacedBy.has(id));
-  const unmatchedAdded = added.filter((id) => !(after.get(id).replaces || []).length || (after.get(id).replaces || []).some((r) => !removed.includes(r)));
-  if (unmatchedRemoved.length) reasons.push('Step 삭제: ' + unmatchedRemoved.join(', '));
-  if (unmatchedAdded.length) reasons.push('Step 추가: ' + unmatchedAdded.join(', '));
+  // 분할: 삭제한 Step 하나를 새 Step 2개 이상이 각각 replaces 로 대신한다. 1:1 대체는 문구 변경과 같아서, 병합은 삭제와 같아서 승인이 필요하다.
+  const replacers = new Map();
+  for (const id of added) for (const r of after.get(id).replaces || []) replacers.set(r, [...(replacers.get(r) || []), id]);
+  const isSplit = (id) => removed.includes(id) && (replacers.get(id) || []).length >= 2;
+  const unmatchedRemoved = removed.filter((id) => !isSplit(id));
+  const unmatchedAdded = added.filter((id) => { const r = after.get(id).replaces || []; return r.length !== 1 || !isSplit(r[0]); });
+  if (unmatchedRemoved.length) reasons.push('Step 삭제 또는 1:1 대체: ' + unmatchedRemoved.join(', '));
+  if (unmatchedAdded.length) reasons.push('Step 추가 또는 병합: ' + unmatchedAdded.join(', '));
   return { needsApproval: reasons.length > 0, reasons, removed, added };
 }
-export function revisePlan(dir, input, { reason, approved = false, now = new Date() } = {}) {
+export function revisePlan(dir, input, options = {}) { return withLock(dir, () => revisePlanLocked(dir, input, options)); }
+function revisePlanLocked(dir, input, { reason, approved = false, now = new Date() } = {}) {
   if (!reason || !String(reason).trim()) fail('개정 사유(--reason) 가 필요합니다');
   const previous = currentPlan(dir);
   if (!previous) fail('승인된 Plan 이 없습니다. init 을 먼저 실행하세요');
@@ -174,21 +196,16 @@ export function revisePlan(dir, input, { reason, approved = false, now = new Dat
   writeNewRevision(dir, plan);
   return { plan, change };
 }
-export function approveRevision(dir, revision, now = new Date()) {
+export function approveRevision(dir, revision, now = new Date()) { return withLock(dir, () => decideRevision(dir, revision, 'approved', now)); }
+export function rejectRevision(dir, revision, now = new Date()) { return withLock(dir, () => decideRevision(dir, revision, 'rejected', now)); }
+function decideRevision(dir, revision, decision, now) {
   const entry = planFiles(dir).find((p) => p.revision === revision);
   if (!entry) fail('개정 ' + revision + ' 이(가) 없습니다');
   const plan = readJson(entry.file);
   if (plan.approval !== 'proposed') fail('개정 ' + revision + ' 은(는) 승인 대기 상태가 아닙니다');
-  plan.approval = 'approved'; plan.revision_info.approved_by = 'user'; plan.revision_info.approved_at = now.toISOString();
-  atomicWrite(entry.file, plan);
-  return plan;
-}
-export function rejectRevision(dir, revision, now = new Date()) {
-  const entry = planFiles(dir).find((p) => p.revision === revision);
-  if (!entry) fail('개정 ' + revision + ' 이(가) 없습니다');
-  const plan = readJson(entry.file);
-  if (plan.approval !== 'proposed') fail('개정 ' + revision + ' 은(는) 승인 대기 상태가 아닙니다');
-  plan.approval = 'rejected'; plan.revision_info.rejected_at = now.toISOString();
+  plan.approval = decision;
+  if (decision === 'approved') { plan.revision_info.approved_by = 'user'; plan.revision_info.approved_at = now.toISOString(); }
+  else plan.revision_info.rejected_at = now.toISOString();
   atomicWrite(entry.file, plan);
   return plan;
 }
@@ -208,7 +225,8 @@ export function mergedSteps(dir) {
   }
   return merged;
 }
-export function transition(dir, { stepId, to, agent, type, reason, note, now = new Date() }) {
+export function transition(dir, options) { return withLock(dir, () => transitionLocked(dir, options)); }
+function transitionLocked(dir, { stepId, to, agent, type, reason, note, now = new Date() }) {
   const plan = currentPlan(dir);
   if (!plan) fail('승인된 Plan 이 없습니다');
   const step = plan.steps.find((s) => s.id === stepId);
@@ -246,7 +264,18 @@ export function transition(dir, { stepId, to, agent, type, reason, note, now = n
 export function touch(dir, now = new Date()) { atomicWrite(path.join(dir, 'activity.json'), { last_activity: now.toISOString() }); }
 
 // ---- 분석(진행률·주의 필요) ----
-export function analyze(dir, { now = new Date(), thresholds = DEFAULT_THRESHOLDS } = {}) {
+// 임계값: worktree(없으면 메인 체크아웃) 루트의 .plan-status.json { "stall_minutes": n, "long_minutes": n }
+export function loadThresholds(dir) {
+  const meta = readJson(path.join(dir, 'meta.json')) || {};
+  for (const root of [meta.worktree_path, meta.repo_path].filter(Boolean)) {
+    let config;
+    try { config = JSON.parse(fs.readFileSync(path.join(root, '.plan-status.json'), 'utf8')); } catch { continue; }
+    const pick = (v, d) => (typeof v === 'number' && v > 0 ? v : d);
+    return { stallMinutes: pick(config?.stall_minutes, DEFAULT_THRESHOLDS.stallMinutes), longMinutes: pick(config?.long_minutes, DEFAULT_THRESHOLDS.longMinutes) };
+  }
+  return { ...DEFAULT_THRESHOLDS };
+}
+export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir) } = {}) {
   const plan = currentPlan(dir);
   if (!plan) return null;
   const merged = mergedSteps(dir);

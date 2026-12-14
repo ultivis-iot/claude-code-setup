@@ -84,7 +84,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const added = copy(base); added.steps.push({ id: 's4', title: '마무리', depends_on: ['s3'] });
   result = ps.revisePlan(dir, added, { reason: '마무리 Step 추가', now: at(2) });
   assert.equal(result.plan.approval, 'proposed');
-  assert.match(result.change.reasons.join(), /Step 추가: s4/);
+  assert.match(result.change.reasons.join(), /Step 추가 또는 병합: s4/);
   assert.equal(ps.currentPlan(dir).revision, 2, '승인 전에는 현재 개정이 바뀌지 않는다');
   assert.deepEqual(ps.analyze(dir).pending_revisions, [3]);
   raises(() => ps.revisePlan(dir, added, { reason: '재시도' }), /승인 대기/);
@@ -116,20 +116,29 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(proposed.plan.approval, 'proposed');
   ps.rejectRevision(dir, proposed.plan.revision);
   assert.equal(ps.currentPlan(dir).revision, 2);
+  const oneToOne = copy(split); oneToOne.steps[0] = { id: 's1x', title: '다른 분석', agent: 'backend', replaces: ['s1'] }; oneToOne.steps[1].depends_on = ['s1x'];
+  const replaced = ps.revisePlan(dir, oneToOne, { reason: '1:1 대체', now: at(3) });
+  assert.equal(replaced.plan.approval, 'proposed', '1:1 대체는 문구 변경과 같아서 승인이 필요하다');
+  assert.match(replaced.change.reasons.join(), /1:1 대체: s1/);
 }
 
-// 동시 갱신: 서로 다른 에이전트 파일은 충돌하지 않고, 같은 개정 번호는 덮어쓰지 않는다
+// 동시 갱신: 실제로 동시에 실행한 두 프로세스가 같은 에이전트 파일·다른 에이전트 파일에 쓸 때 기록을 잃지 않는다
 {
+  const { spawn } = await import('node:child_process');
   const dir = fresh();
-  const two = { intent: 'x', steps: [{ id: 'a', title: 'A', agent: 'one' }, { id: 'b', title: 'B', agent: 'two' }] };
-  ps.initPlan(dir, two);
-  const script = (id) => "import * as ps from '" + path.join(root, 'scripts/lib/plan-status.mjs') + "'; for (let i=0;i<30;i++) ps.touch(process.argv[1]); ps.transition(process.argv[1], {stepId:'" + id + "', to:'IN_PROGRESS'});";
-  const runs = ['a', 'b'].map((id) => spawnSync(process.execPath, ['--input-type=module', '-e', script(id), dir], { encoding: 'utf8' }));
-  runs.forEach((r) => assert.equal(r.status, 0, r.stderr));
-  assert.equal(ps.mergedSteps(dir).a.state, 'IN_PROGRESS');
-  assert.equal(ps.mergedSteps(dir).b.state, 'IN_PROGRESS');
+  const steps = Array.from({ length: 80 }, (_, i) => ({ id: 'p' + i, title: 'P' + i, agent: i % 3 === 0 ? 'other' : 'same' }));
+  ps.initPlan(dir, { intent: 'x', steps });
+  const script = "import * as ps from '" + path.join(root, 'scripts/lib/plan-status.mjs') + "'; const [dir, parity] = process.argv.slice(1); for (let i = Number(parity); i < 80; i += 2) { ps.transition(dir, { stepId: 'p' + i, to: 'IN_PROGRESS' }); ps.touch(dir); }";
+  const runAsync = (parity) => new Promise((resolve) => { const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, String(parity)]); let err = ''; child.stderr.on('data', (d) => (err += d)); child.on('close', (code) => resolve({ code, err })); });
+  const results = await Promise.all([runAsync(0), runAsync(1)]);
+  results.forEach((r) => assert.equal(r.code, 0, r.err));
+  const merged = ps.mergedSteps(dir);
+  assert.equal(Object.values(merged).filter((e) => e.state === 'IN_PROGRESS').length, 80, '동시 갱신에서 잃어버린 Step 이 없다');
+  const events = ps.readStatuses(dir).flatMap((s) => s.events);
+  assert.equal(events.length, 80);
   assert.doesNotThrow(() => JSON.parse(readFileSync(path.join(dir, 'activity.json'))));
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.tmp')), []);
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.tmp') || n === '.lock'), []);
+  assert.deepEqual(readdirSync(path.join(dir, 'status')).filter((n) => n.endsWith('.tmp')), []);
 }
 
 // 저장소 연결: 실제 git worktree 로 확인, 워크트리를 지워도 파일이 남는다
@@ -144,6 +153,8 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
   const wt = path.join(temporary, 'repo-wt1');
   git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt);
+  raises(() => ps.link(repo, { store }), /메인 체크아웃/);
+  assert.equal(existsSync(path.join(repo, 'tmp')), false, '메인 체크아웃에는 아무것도 만들지 않는다');
   const first = ps.link(wt, { store });
   assert.equal(first.created, true);
   assert.equal(path.basename(path.dirname(first.dir)), 'repo');
@@ -152,6 +163,11 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(ps.link(wt, { store }).created, false, '다시 실행해도 같은 링크를 유지한다');
   ps.initPlan(path.join(wt, 'tmp/plan-status'), base);
   ps.transition(path.join(wt, 'tmp/plan-status'), { stepId: 's1', to: 'IN_PROGRESS' });
+  writeFileSync(path.join(wt, '.plan-status.json'), JSON.stringify({ stall_minutes: 1, long_minutes: 5 }));
+  assert.deepEqual(ps.loadThresholds(first.dir), { stallMinutes: 1, longMinutes: 5 });
+  writeFileSync(path.join(wt, '.plan-status.json'), JSON.stringify({ stall_minutes: -1 }));
+  assert.deepEqual(ps.loadThresholds(first.dir), ps.DEFAULT_THRESHOLDS, '잘못된 값은 기본값을 쓴다');
+  rmSync(path.join(wt, '.plan-status.json'));
   let listed = ps.listTasks(store);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].lifecycle, '진행');
@@ -184,6 +200,13 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(run('step', 'done', 's1').stderr, /허용되지 않습니다/);
   assert.equal(run('bogus').status, 1);
   assert.match(okRun('--help'), /plan-status/);
+  const nowhere = path.join(temporary, 'no-link');
+  mkdirSync(nowhere);
+  const noLink = spawnSync(process.execPath, [cli, 'init', '--file', file], { cwd: nowhere, encoding: 'utf8' });
+  assert.equal(noLink.status, 1);
+  assert.match(noLink.stderr, /link/);
+  assert.equal(existsSync(path.join(nowhere, 'tmp')), false, 'link 없이 tmp/plan-status 를 만들지 않는다');
+  assert.equal(spawnSync(process.execPath, [cli, 'touch'], { cwd: nowhere, encoding: 'utf8' }).status, 0);
 }
 
 // TUI: 렌더·키 입력·전각 폭

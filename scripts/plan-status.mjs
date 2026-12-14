@@ -60,8 +60,11 @@ export function renderShow(info, title = '') {
   return lines.join('\n');
 }
 
+// --dir 이 없으면 현재 worktree 의 tmp/plan-status(link 로 만든 링크)를 쓴다. 없으면 만들지 않고 멈춘다(메인 체크아웃 등에 실수로 쓰지 않게).
 function resolveDir(options) {
-  const dir = options.dir || path.join(process.cwd(), 'tmp', 'plan-status');
+  if (options.dir) return options.dir;
+  const dir = path.join(process.cwd(), 'tmp', 'plan-status');
+  if (!fs.existsSync(dir)) throw new ps.PlanStatusError(dir + ' 이(가) 없습니다. 작업 worktree 루트에서 실행하거나 먼저 plan-status link 를 실행하세요');
   return dir;
 }
 
@@ -88,7 +91,7 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         ps.transition(resolveDir(options), { stepId: third, to, agent: options.agent, type: options.type, reason: options.reason, note: options.note });
         io.out(third + ' → ' + to); return 0;
       }
-      case 'touch': { if (fs.existsSync(resolveDir(options))) ps.touch(resolveDir(options)); return 0; }
+      case 'touch': { const dir = options.dir || path.join(process.cwd(), 'tmp', 'plan-status'); if (fs.existsSync(dir)) ps.touch(dir); return 0; }
       case 'show': {
         const info = ps.analyze(resolveDir(options));
         if (!info) throw new ps.PlanStatusError('Plan 이 없습니다');

@@ -385,9 +385,12 @@ wr() {
 
     git -C "$main_repo" worktree remove "$wtpath"
     echo "✅ 삭제: $wtname"
-    echo "ℹ️  Plan 진행 기록은 ${PLAN_STATUS_STORE:-$HOME/.local/share/plan-status} 에 남아 있습니다 (plan-status list 로 확인)"
+    echo "ℹ️  Plan 진행 기록은 ${PLAN_STATUS_STORE:-${XDG_DATA_HOME:-$HOME/.local/share}/plan-status} 에 남아 있습니다 (plan-status list 로 확인)"
     wt
 }
+
+# plan-status: Plan 진행 상태 CLI (docs/references/plan-status.md). 셸에서 쓰는 이름이다.
+plan-status() { node "$WORKFLOW_SCRIPTS_DIR/plan-status.mjs" "$@"; }
 
 # ============================================================
 # Claude Code 세션

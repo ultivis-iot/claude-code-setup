@@ -7,7 +7,7 @@
 - 실제 파일: `~/.local/share/plan-status/<저장소>/<worktree>/` (`PLAN_STATUS_STORE` 또는 `XDG_DATA_HOME` 으로 변경)
 - worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다. 직접 만들 때는 `plan-status link`.
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
-- 메인 체크아웃에는 쓰지 않는다.
+- 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이면 거부하고, 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없으면 아무것도 만들지 않고 멈춘다.
 
 | 파일 | 내용 | 스키마 |
 |---|---|---|
@@ -33,6 +33,8 @@
 
 ## 명령
 
+셸에서는 dev-tools 가 정의하는 `plan-status` 함수를 쓴다. 에이전트·스크립트는 셸 함수를 읽지 않으므로 `node ~/.claude/scripts/plan-status.mjs`(Codex: `node ~/.codex/scripts/plan-status.mjs`)로 실행한다. 아래 예시의 `plan-status` 는 둘 중 하나를 뜻한다.
+
 ```text
 plan-status init --file plan.json                 # 개정 1 등록
 plan-status step start s1                         # PENDING → IN_PROGRESS (선행 Step 이 DONE 이어야 함)
@@ -47,13 +49,15 @@ plan-status show [--json] | list [--json] | tui [--once]
 
 기본 대상은 현재 디렉터리의 `tmp/plan-status` 이고 `--dir` 로 바꾼다. 에이전트는 JSON 을 직접 고치지 않고 이 명령만 쓴다(스키마 검증·허용된 전이·원자적 쓰기).
 
+같은 worktree 의 상태 변경과 개정은 `tmp/plan-status/.lock` 잠금으로 한 번에 하나씩 처리한다(5초 대기, 10초 넘은 잠금은 지움). 그래서 병렬 에이전트가 같은 파일·다른 파일에 동시에 써도 기록을 잃지 않는다.
+
 허용 전이: `PENDING → IN_PROGRESS|BLOCKED`, `IN_PROGRESS → DONE|BLOCKED|FAILED`, `BLOCKED → IN_PROGRESS`, `FAILED → IN_PROGRESS`. `DONE` 은 끝이다.
 
 ## 개정
 
 - `intent` 는 개정할 수 없다. 의도가 바뀌면 새 Plan 이다.
-- 자동 승인: Step id 와 문구가 그대로인 변경(순서·`depends_on`·`est_minutes`·`agent`), 그리고 삭제한 Step 을 새 Step 들이 `replaces` 로 모두 대신하는 분할.
-- 사용자 승인 필요: Step 추가·삭제, 제목·`verify` 변경. 승인 전에는 `proposed` 로 남고 현재 개정이 바뀌지 않는다. 사용자 확인 뒤 `approve`, 또는 확인을 받고 `--approve` 로 바로 적용한다.
+- 자동 승인: Step id 와 문구가 그대로인 변경(순서·`depends_on`·`est_minutes`·`agent`), 그리고 분할(삭제한 Step 하나를 새 Step 2개 이상이 각각 `replaces: [옛 id]` 로 대신함).
+- 사용자 승인 필요: Step 추가·삭제, 제목·`verify` 변경, 1:1 대체(새 Step 하나가 옛 Step 하나를 대신함, 문구 변경과 같음), 병합(새 Step 하나가 여러 Step 을 대신함). 승인 전에는 `proposed` 로 남고 현재 개정이 바뀌지 않는다. 사용자 확인 뒤 `approve`, 또는 확인을 받고 `--approve` 로 바로 적용한다.
 - 현재 Task 범위를 넘는 작업은 Step 으로 추가하지 않고 carryover 로 기록한다.
 - 삭제된 Step 은 `superseded` 로 진행률에서 빠지고, 그 id 는 다시 쓸 수 없다.
 
@@ -65,6 +69,12 @@ plan-status show [--json] | list [--json] | tui [--once]
 | 정체 | `IN_PROGRESS` 인데 마지막 활동(Step 갱신 또는 `touch`)이 10분 넘게 없음 |
 | 실패 / 막힘 | `FAILED` / 그 밖의 `BLOCKED` |
 | 장시간 | `IN_PROGRESS` 경과가 `est_minutes`(없으면 30분)를 넘음 |
+
+기준 시간은 저장소 루트의 `.plan-status.json` 으로 바꾼다(worktree 의 파일을 먼저, 없으면 메인 체크아웃의 파일을 읽는다). 양수가 아닌 값은 무시하고 기본값을 쓴다.
+
+```json
+{ "stall_minutes": 10, "long_minutes": 30 }
+```
 
 정체 판정을 도구 호출 단위로 하려면 Claude Code `PostToolUse` hook 에 `node ~/.claude/scripts/plan-status.mjs touch` 를 추가한다(`tmp/plan-status` 가 없는 디렉터리에서는 아무것도 하지 않는다). 설치기는 이 hook 을 아직 넣지 않는다.
 
