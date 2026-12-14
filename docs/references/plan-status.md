@@ -121,9 +121,9 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro)가 진행 중인 worktree 는 `wbs import <worktree 경로...>` 로 등록한다(경로를 주지 않으면 현재 디렉터리). 사람이 요청할 때만 실행하며 자동으로 다시 돌지 않는다. 다시 실행하면 기록을 새로 만든다.
 
 - Step 은 `tmp/current-plan.md` 의 `## 범위` 항목(번호 목록, 없으면 글머리표, 최대 8개)에 `Plan 작성`·`검증 게이트`·`PR 생성`·`PR 리뷰 반영` 을 붙여 만든다. 의도는 `## 의도` 첫 문단, Story·Issue 는 `tmp/story-handoff.json` 에서 읽는다.
-- 상태는 추정이다. 커밋이나 바뀐 파일이 있으면 구현 중, `tmp/validation-snapshot.json` 이 있으면 검증 중, 브랜치의 PR(`gh` 가 있을 때)이 열려 있으면 리뷰 반영 중, 병합됐으면 끝으로 본다. 범위 항목별 시작·완료 시각은 기록이 없어 Plan 완료부터 검증 시작까지를 똑같이 나눈 값이다.
+- 상태는 추정이다. 커밋이나 바뀐 파일이 있으면 구현 중, `tmp/validation-snapshot.json` 이 있으면 검증 중, 브랜치의 가장 최근 PR(`gh` 가 있을 때)이 열려 있으면 리뷰 반영 중, 병합됐으면 끝, 병합 없이 닫혔으면 `PR 생성` 까지 끝난 것으로 본다. 범위 항목별 시작·완료 시각은 기록이 없어 Plan 완료부터 검증 시작까지를 똑같이 나눈 값이다. 시각은 뒤 단계보다 늦지 않게 맞춘다(예: 리뷰 중 Plan 문서를 고쳐 수정 시각이 PR 보다 늦으면 Plan 완료는 첫 커밋·검증 시작·PR 생성 중 이른 시각으로 본다).
 - 정체 판정은 `files` 기준이라 가져온 뒤에도 worktree 의 파일 변경으로 갱신된다. 단계 진행은 다시 가져와야 반영된다.
-- 기록에는 `meta.json` 의 `source: "imported"` 가 붙는다. 에이전트가 `init` 으로 직접 등록한 기록은 덮어쓰지 않는다. worktree 에는 아무것도 쓰지 않는다(`tmp/plan-status` 링크도 만들지 않음). 메인 체크아웃과 `tmp/current-plan.md` 가 없는 곳은 건너뛴다.
+- 기록에는 `meta.json` 의 `source: "imported"` 가 붙는다. 에이전트가 `init` 으로 직접 등록한 기록은 덮어쓰지 않는다. 반대로 가져온 기록이 있는 worktree 에서 에이전트가 `init` 을 실행하면 가져온 기록을 지우고 새로 등록한다(활동 기준은 유지). `link` 만 하고 Plan 이 없는 상태도 가져오기로 채운다. worktree 에는 아무것도 쓰지 않는다(`tmp/plan-status` 링크도 만들지 않음). 메인 체크아웃과 `tmp/current-plan.md` 가 없는 곳은 건너뛴다.
 
 ## 제한 사항
 

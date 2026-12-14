@@ -172,6 +172,14 @@ function writeNewRevision(dir, plan) {
 export function initPlan(dir, input, now = new Date()) {
   const errors = validatePlanInput(input);
   if (errors.length) fail('Plan 검증 실패:\n- ' + errors.join('\n- '));
+  // wbs import 로 추정한 기록은 에이전트가 직접 등록하면 대체한다(활동 기준 등 meta 는 남기고 source 표시만 지운다)
+  const meta = readJson(path.join(dir, 'meta.json'));
+  if (meta?.source === 'imported') {
+    for (const p of planFiles(dir)) fs.rmSync(p.file);
+    fs.rmSync(path.join(dir, 'status'), { recursive: true, force: true });
+    const { source: _s, imported_at: _i, ...rest } = meta;
+    atomicWrite(path.join(dir, 'meta.json'), rest);
+  }
   if (planFiles(dir).length) fail('이미 Plan 이 있습니다. 변경은 revise 를 사용하세요');
   const plan = { schema_version: 1, revision: 1, approval: 'approved', created_at: now.toISOString(), intent: input.intent.trim(), ...(input.story?.trim() ? { story: input.story.trim() } : {}), task: input.task || {}, steps: normalizeSteps(input.steps) };
   writeNewRevision(dir, plan);

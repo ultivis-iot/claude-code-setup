@@ -596,6 +596,25 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(ps.planFiles(key).length, 1, '다시 가져오면 기록을 새로 만든다(개정을 쌓지 않음)');
   assert.equal(existsSync(path.join(wt, 'tmp/plan-status')), false, 'worktree 에는 링크를 만들지 않는다');
   assert.equal(git(wt, 'status', '--porcelain'), '', 'worktree 파일을 바꾸지 않는다');
+  // 병합 없이 닫힌 PR 은 리뷰 반영을 시작하지 않은 것으로 본다
+  r = imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'CLOSED', createdAt: t(60).toISOString() }) });
+  assert.equal(r.phase, 'PR #12 닫힘(병합 안 됨)');
+  assert.equal(steps().pr, 'DONE'); assert.equal(steps().review, 'PENDING');
+  // Plan 문서를 PR 뒤에 고쳐도 시각 순서가 뒤집히지 않는다
+  utimesSync(path.join(wt, 'tmp/current-plan.md'), t(150), t(150));
+  imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'OPEN', createdAt: t(60).toISOString() }) });
+  const ordered = ps.analyze(key, { now: t(200) }).steps;
+  const at = (id, f) => new Date(ordered.find((s) => s.id === id)[f]).getTime();
+  assert.ok(at('plan', 'finished_at') <= at('r1', 'started_at') && at('r2', 'finished_at') <= at('verify', 'started_at') && at('verify', 'started_at') <= at('pr', 'finished_at'), '선행 Step 이 후행 Step 보다 늦게 끝나지 않는다');
+  // 가져온 기록은 에이전트가 init 하면 대체된다
+  writeFileSync(path.join(temporary, 'import-plan.json'), JSON.stringify(base));
+  const replaced = spawnSync(process.execPath, [cli, 'init', '--file', path.join(temporary, 'import-plan.json'), '--dir', key, '--store', store], { encoding: 'utf8' });
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.deepEqual(ps.currentPlan(key).steps.map((s) => s.id), ['s1', 's2', 's3']);
+  assert.equal(ps.mergedSteps(key).verify, undefined, '가져온 상태 기록도 지운다');
+  const kept = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
+  assert.equal(kept.source, undefined); assert.equal(kept.activity_source, 'files');
+  assert.match(imp.importWorktree(wt, { store, pullRequest: noPr }).skipped, /직접 등록/, '대체된 뒤에는 다시 가져오지 않는다');
   // 에이전트가 직접 등록한 기록은 덮어쓰지 않는다
   const own = path.join(temporary, 'import-wt2');
   git(repo, 'worktree', 'add', '-q', '-b', 'own', own);
@@ -604,6 +623,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(imp.importWorktree(own, { store, pullRequest: noPr }).skipped, /직접 등록/);
   assert.deepEqual(ps.currentPlan(path.join(store, 'import-repo', 'import-wt2')).steps.map((s) => s.id), ['s1', 's2', 's3']);
   // CLI: 여러 경로, 건너뜀 표시. gh 가 없는 PATH 에서도 동작한다
+  rmSync(key, { recursive: true, force: true });
   const out = spawnSync(process.execPath, [cli, 'import', wt, own, repo], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, PATH: path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin' } });
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stdout, /가져옴 {2}import-repo\/import-wt {2}검증 중/);

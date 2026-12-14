@@ -54,10 +54,16 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   steps.push({ id: 'pr', title: 'PR 생성', depends_on: ['verify'] });
   steps.push({ id: 'review', title: 'PR 리뷰 반영', depends_on: ['pr'] });
 
-  const planAt = mtime(planDoc);
-  const startAt = [mtime(path.join(worktree, 'tmp', 'story-handoff.md')), planAt].filter((d) => d && d <= planAt).sort((a, b) => a - b)[0] || planAt;
+  // 시각은 파일 수정 시각·커밋·PR 에서 추정한다. 리뷰 중 Plan 을 고치면 Plan 수정 시각이 PR 보다 늦을 수 있어,
+  // 각 시각을 뒤 단계 시각 이하로 잘라 Step 순서와 시간 순서가 어긋나지 않게 한다.
+  const earliest = (...dates) => dates.filter(Boolean).sort((a, b) => a - b)[0] || null;
   const snapshotAt = mtime(path.join(worktree, 'tmp', 'validation-snapshot.json'));
   const pr = branch ? pullRequest(worktree, branch) : null;
+  const prAt = pr ? new Date(pr.createdAt) : null;
+  const doneAt = earliest(snapshotAt, prAt);
+  const firstCommit = base ? run('git', ['log', '--reverse', '--format=%cI', base + '..HEAD'], worktree)?.split('\n')[0] : null;
+  const planAt = earliest(mtime(planDoc), doneAt, firstCommit ? new Date(firstCommit) : null);
+  const startAt = earliest(mtime(path.join(worktree, 'tmp', 'story-handoff.md')), planAt);
 
   if (fs.existsSync(dir)) {
     if (!ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
@@ -72,8 +78,6 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
   const tr = (id, to, at) => ps.transition(dir, { stepId: id, to, now: at, agent: 'main' });
   let phase = 'Plan 작성 중';
   tr('plan', 'IN_PROGRESS', startAt);
-  const prAt = pr ? new Date(pr.createdAt) : null;
-  const doneAt = snapshotAt || prAt;
   if (ahead || dirty || doneAt) { tr('plan', 'DONE', planAt); phase = '구현 중'; }
   if (doneAt) {
     // 범위별 완료 시각은 기록이 없어 Plan 완료 ~ 검증 시작 구간을 똑같이 나눈 추정값이다
@@ -82,9 +86,12 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
     tr('verify', 'IN_PROGRESS', doneAt); phase = '검증 중';
   } else if (ahead || dirty) tr(rangeIds[0], 'IN_PROGRESS', planAt);
   if (pr) {
-    tr('verify', 'DONE', prAt); tr('pr', 'IN_PROGRESS', prAt); tr('pr', 'DONE', prAt); tr('review', 'IN_PROGRESS', prAt);
-    phase = 'PR #' + pr.number + ' 리뷰 반영 중';
-    if (pr.state === 'MERGED') { tr('review', 'DONE', new Date(pr.mergedAt || prAt)); phase = 'PR #' + pr.number + ' 병합됨'; }
+    tr('verify', 'DONE', prAt); tr('pr', 'IN_PROGRESS', prAt); tr('pr', 'DONE', prAt);
+    if (pr.state === 'CLOSED') phase = 'PR #' + pr.number + ' 닫힘(병합 안 됨)';
+    else {
+      tr('review', 'IN_PROGRESS', prAt); phase = 'PR #' + pr.number + ' 리뷰 반영 중';
+      if (pr.state === 'MERGED') { tr('review', 'DONE', new Date(pr.mergedAt || prAt)); phase = 'PR #' + pr.number + ' 병합됨'; }
+    }
   }
   return { worktree, key, phase };
 }
