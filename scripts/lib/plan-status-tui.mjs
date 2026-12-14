@@ -197,7 +197,20 @@ export function segments(steps, width, { color = false } = {}) {
   return [...head, ...parts];
 }
 // Task 이름 뒤에 '#이슈 PR #N' 을 짧게 붙인다(이슈 URL·pull_request 가 없으면 생략)
-const taskName = (t) => { const issue = /\/issues\/(\d+)\/?$/.exec(t.task?.issue_url || ''); const pr = t.pull_request?.number; return t.key.split('/').slice(1).join('/') + (issue || pr ? '  ' + [issue ? '#' + issue[1] : '', pr ? 'PR #' + pr : ''].filter(Boolean).join(' ') : ''); };
+const taskLabel = (t) => { const issue = /\/issues\/(\d+)\/?$/.exec(t.task?.issue_url || ''); const pr = t.pull_request?.number; return { name: t.key.split('/').slice(1).join('/'), tag: [issue ? '#' + issue[1] : '', pr ? 'PR #' + pr : ''].filter(Boolean).join(' '), prTag: pr ? 'PR #' + pr : '' }; };
+const taskName = (t) => { const { name, tag } = taskLabel(t); return name + (tag ? '  ' + tag : ''); };
+// 폭 width 에 맞춘 Task 이름. 좁으면 이름을 먼저 줄이고(…) '#이슈 PR #N' 은 남긴다. 그것도 들어가지 않으면 앞에서부터 자른다
+// 이름이 4칸도 남지 않으면 간격을 한 칸으로, 그래도 모자라면 이슈 번호를 빼고 PR 번호만 남긴다.
+function taskNameFit(t, width, prefix = '') {
+  const { name, tag, prTag } = taskLabel(t);
+  if (!tag || cellWidth(prefix + taskName(t)) <= width) return fit(prefix + taskName(t), width);
+  for (const [sep, label] of [['  ', tag], [' ', tag], [' ', prTag]]) {
+    if (!label) continue;
+    const room = width - cellWidth(prefix) - sep.length - cellWidth(label);
+    if (room >= 4) return fit(prefix + (cellWidth(name) <= room ? name : cut(name, room - 1).out + '…') + sep + label, width);
+  }
+  return fit(prefix + taskName(t), width);
+}
 function current(steps, label = (s) => s.id + ' ' + s.title) {
   const active = steps.filter((s) => ACTIVE.includes(s.state));
   if (active.length) return label(active[0]) + (active.length > 1 ? ' 외 ' + (active.length - 1) : '');
@@ -240,7 +253,7 @@ function rowParts(row, state, c) {
   if (row.kind === 'task') {
     const t = row.task;
     const extra = [t.pending_revisions.length ? '승인 대기 r' + t.pending_revisions.join(',r') : '', t.attention.length ? '! ' + t.attention.length : ''].filter(Boolean).join('  ');
-    return [[state.cursorMark, ''], ...col('  ' + marker + taskName(t), c.name - 1, rowColor(t.attention, t.lifecycle === '종료')), ...pad(segments(t.steps, c.bar - 1, { color: state.color }), c.bar), ...col(t.progress.done + '/' + t.progress.total, c.count),
+    return [[state.cursorMark, ''], ...col(taskNameFit(t, c.name - 2, '  ' + marker), c.name - 1, rowColor(t.attention, t.lifecycle === '종료')), ...pad(segments(t.steps, c.bar - 1, { color: state.color }), c.bar), ...col(t.progress.done + '/' + t.progress.total, c.count),
       ...col(t.lifecycle === '중단' ? '(worktree 삭제됨)' : current(t.steps), c.cur + c.agent + c.took), ...col(extra, c.rest, 'red')];
   }
   const s = row.step;
@@ -283,7 +296,7 @@ function panel(row, width, now, color) {
   if (!row) return [[['(표시할 항목이 없습니다)', '']]];
   if (row.kind === 'story') {
     const s = row.story;
-    return [[[s.name, 'bold'], ['  Task ' + s.tasks.length + '개', 'dim']], ...s.tasks.map((t) => [['  ' + fit(taskName(t), 28) + ' ', ''], ...pad(segments(t.steps, 23, { color }), 24), [fit(t.progress.done + '/' + t.progress.total, 7) + current(t.steps), '']])];
+    return [[[s.name, 'bold'], ['  Task ' + s.tasks.length + '개', 'dim']], ...s.tasks.map((t) => [['  ' + taskNameFit(t, 28) + ' ', ''], ...pad(segments(t.steps, 23, { color }), 24), [fit(t.progress.done + '/' + t.progress.total, 7) + current(t.steps), '']])];
   }
   const t = row.task;
   const out = [[[taskName(t), 'bold'], [' 단계 흐름   ', ''], ['의도: ' + t.intent, 'dim']], [['  ', ''], ...flowParts(t.steps, width - 2)]];
@@ -406,7 +419,7 @@ function renderGantt(tasks, state, { width, height, color, now }) {
     }
     const merged = []; for (const [ch, col2] of cells) { const last = merged[merged.length - 1]; if (last && last[1] === col2) last[0] += ch; else merged.push([ch, col2]); }
     const flag = stepNote(s);
-    out.push(line([[selected && !color ? '›' : ' ', ''], [gap(row.firstOfStory ? row.story.name : '', c.story), 'bold'], [gap(row.firstOfTask ? taskName(row.task) : '', c.task), ''],
+    out.push(line([[selected && !color ? '›' : ' ', ''], [gap(row.firstOfStory ? row.story.name : '', c.story), 'bold'], [gap(row.firstOfTask ? taskNameFit(row.task, c.task - 1) : '', c.task), ''],
       [gap(s.id + ' ' + s.title, c.step), stepColor(s)], [gap(s.agent, c.agent), 'dim'], ['│', 'dim'], ...merged, ['│', 'dim'], [fit(flag ? ' ' + flag : '', c.flag), s.flags.length ? stepColor(s) : '']], width, { color, selected }));
   }
   out.push(sep('┴'));
@@ -552,9 +565,11 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
 }
 
 // ---- 실행 ----
+// TUI 의 목록 계산은 새 PR 조회(gh)를 한 번에 1건만 시작한다. 키 입력이 gh 한 건(최대 5초) 넘게 멈추지 않게 하고, 나머지는 다음 갱신에서 이어 조회한다
+const TUI_LIST = { maxPrLookups: 1 };
 export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout } = {}) {
   const state = initState();
-  const frame = () => render(ps.listTasks(), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
+  const frame = () => render(ps.listTasks(undefined, TUI_LIST), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
   if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame().join('\n') + '\n'); return; }
   const draw = () => stdout.write('\x1b[H' + frame().join('\x1b[K\n') + '\x1b[K');
   let timer = null; let finished = false;
@@ -579,7 +594,7 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
   const onData = guard((chunk) => {
     for (const key of parseKeys(chunk)) {
       if (key === 'r') continue;
-      const tasks = ps.listTasks();
+      const tasks = ps.listTasks(undefined, TUI_LIST);
       const result = handleKey(state, key, buildRows(tasks, state), tasks);
       if (result.quit) { finish(); return; }
     }
