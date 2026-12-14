@@ -1,19 +1,24 @@
-// plan-status 가져오기: wbs 기록 없이 이미 진행 중인 worktree 의 상태를 파일·git·PR 로 추정해 등록한다.
-// 사람이 요청할 때만 실행한다(wbs import). 추정한 기록은 meta.source = 'imported' 로 표시하고,
-// 에이전트가 직접 등록한 기록은 덮어쓰지 않는다. worktree 에는 아무것도 쓰지 않는다.
+// plan-status 가져오기: wbs 기록 없이 이미 진행 중인 worktree 를 등록하고, 진행 상태는 읽을 때마다 파일·git·PR 로 추정한다.
+// import 는 등록 정보(meta.json, source: 'imported')만 쓰고 Plan·상태 파일은 쓰지 않는다. 사람이 요청할 때만 실행한다(wbs import).
+// 목록·show·TUI 는 가져온 기록을 만나면 deriveImported 로 Plan 문서·커밋·검증 스냅샷·PR 상태에서 Step 목록과 상태를 메모리에서 만든다.
+// worktree 에는 아무것도 쓰지 않는다.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as ps from './plan-status.mjs';
 
 const MAX_RANGE_STEPS = 8;
+export const PR_CACHE_MS = 60000; // PR 조회(gh) 결과를 기록 디렉터리의 pr-cache.json 에 1분 둔다
+const DERIVE_MEMO_MS = 5000; // 같은 프로세스(TUI 1초 갱신)에서 git 조회를 5초에 한 번으로 줄인다
 const run = (cmd, args, cwd) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' }); return r.status === 0 ? (r.stdout || '').trim() : null; };
 const mtime = (file) => { try { return fs.statSync(file).mtime; } catch { return null; } };
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const readText = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+const text = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 // Plan 문서의 "## 의도" 첫 문단과 "## 범위" 항목(번호 목록, 없으면 글머리표)
-export function parsePlanDoc(text) {
-  const sections = text.split(/^## /m);
+export function parsePlanDoc(doc) {
+  const sections = doc.split(/^## /m);
   const section = (name) => { const s = sections.find((x) => x.startsWith(name)); return s ? s.split('\n').slice(1).join('\n').trim() : ''; };
   const intent = (section('의도').split(/\n\s*\n/)[0] || '').replace(/\s*\n\s*/g, ' ').trim();
   const lines = section('범위').split('\n');
@@ -23,38 +28,75 @@ export function parsePlanDoc(text) {
 }
 
 // 기본 PR 조회: gh 가 있으면 브랜치의 가장 최근 PR. 없거나 실패하면 null
-export function ghPullRequest(worktree, branch) {
-  const out = run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,createdAt,mergedAt'], worktree);
+export function ghPullRequest(cwd, branch) {
+  const out = run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,createdAt,mergedAt'], cwd);
   try { return out ? JSON.parse(out)[0] || null : null; } catch { return null; }
 }
 
+// 등록: 기록 디렉터리에 meta.json 만 쓴다. 다시 실행하면 등록 정보만 갱신한다.
 export function importWorktree(worktree, { store = ps.storeRoot(), now = new Date(), pullRequest = ghPullRequest } = {}) {
   worktree = fs.realpathSync(worktree);
   const { repoPath, key } = ps.resolveKey(worktree);
   if (fs.realpathSync(repoPath) === worktree) return { worktree, skipped: '메인 체크아웃(또는 git worktree 가 아닌 곳)' };
-  const planDoc = path.join(worktree, 'tmp', 'current-plan.md');
-  if (!fs.existsSync(planDoc)) return { worktree, skipped: 'tmp/current-plan.md 없음' };
+  if (!fs.existsSync(path.join(worktree, 'tmp', 'current-plan.md'))) return { worktree, skipped: 'tmp/current-plan.md 없음' };
   // 저장소별 디렉터리는 중앙 저장소 안에서만 만든다(밖을 가리키는 링크면 멈춘다)
   let parent;
   try { parent = ps.ensureStoreDir(store, path.dirname(key)); }
   catch (error) { if (error instanceof ps.PlanStatusError) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' }; throw error; }
   const dir = path.join(parent, path.basename(key));
   if (fs.existsSync(dir) && !ps.isInsideStore(dir, store)) return { worktree, key, skipped: '기록 위치가 중앙 저장소 밖을 가리킴' };
-  const branch = ps.currentBranch(worktree);
-  // 같은 경로에 다른 브랜치로 만든 worktree 면 이전 작업 기록을 보관하고 새로 가져온다
-  ps.archiveIfOtherBranch(dir, branch, now);
-  const old = readJson(path.join(dir, 'meta.json'));
-  if (ps.currentPlan(dir) && old?.source !== 'imported') return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
+  // 다른 브랜치·다른 worktree 의 기록이면 오류로 멈춘다(registerImported)
+  if (!ps.registerImported(dir, { repoPath, worktree, branch: ps.currentBranch(worktree), now })) return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
+  return { worktree, key, phase: ps.analyze(dir, { now, store, pullRequest }).phase };
+}
 
-  const handoff = readJson(path.join(worktree, 'tmp', 'story-handoff.json'));
-  const task = handoff?.tasks?.find((t) => t.branch === branch) || handoff?.tasks?.[0] || null;
+// PR 조회 결과를 1분 캐시한다. 캐시 파일은 중앙 저장소 안일 때만 쓰고, 읽기·쓰기 실패는 무시한다.
+function cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) {
+  const file = path.join(dir, 'pr-cache.json');
+  const cached = readJson(file);
+  const age = cached && typeof cached.at === 'string' ? now - new Date(cached.at) : NaN;
+  if (cached && cached.branch === branch && age >= 0 && age < PR_CACHE_MS) return cached.pr || null;
+  let pr = null;
+  try { pr = pullRequest(cwd, branch) || null; } catch { pr = null; }
+  // 쓸 수 없는 값(생성 시각이 없음 등)은 PR 없음으로 본다
+  if (pr && !(Number.isFinite(new Date(pr.createdAt).getTime()) && ['OPEN', 'CLOSED', 'MERGED'].includes(pr.state))) pr = null;
+  if (ps.isInsideStore(dir, store)) {
+    const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
+    try { fs.writeFileSync(temp, JSON.stringify({ branch, at: now.toISOString(), pr }) + '\n'); fs.renameSync(temp, file); }
+    catch { try { fs.rmSync(temp, { force: true }); } catch { /* 무시 */ } }
+  }
+  return pr;
+}
+
+// 가져온 기록의 Plan(개정 1)·Step 상태·단계 이름을 메모리에서 만든다. 저장하지 않는다.
+// worktree 가 사라졌으면 파일·커밋은 보지 못하고, PR 은 메인 체크아웃에서 기록된 브랜치로 조회한다.
+const memo = new Map();
+export function deriveImported(dir, meta, { now = new Date(), store = ps.storeRoot(), pullRequest = ghPullRequest } = {}) {
+  const memoKey = JSON.stringify(meta);
+  const hit = memo.get(dir);
+  if (hit && hit.memoKey === memoKey && hit.pullRequest === pullRequest && now - hit.at >= 0 && now - hit.at < DERIVE_MEMO_MS) return hit.value;
+  const value = derive(dir, meta, { now, store, pullRequest });
+  memo.set(dir, { at: now, memoKey, pullRequest, value });
+  return value;
+}
+
+function derive(dir, meta, { now, store, pullRequest }) {
+  const worktree = typeof meta.worktree_path === 'string' ? meta.worktree_path : null;
+  const alive = !!worktree && fs.existsSync(worktree);
+  const tmp = (name) => (alive ? path.join(worktree, 'tmp', name) : null);
+  const branch = (alive ? ps.currentBranch(worktree) : '') || text(meta.branch) || '';
+  const planDoc = tmp('current-plan.md');
+  const docText = planDoc ? readText(planDoc) : null;
+  const { intent, ranges } = docText ? parsePlanDoc(docText) : { intent: '', ranges: [] };
+  const handoff = alive ? readJson(tmp('story-handoff.json')) : null;
+  const tasks = Array.isArray(handoff?.tasks) ? handoff.tasks : [];
+  const task = tasks.find((t) => t?.branch === branch) || tasks[0] || null;
   // base 는 worktree 안의 파일에서 온 값이라 옵션으로 읽히지 않게 커밋으로 먼저 확인한다
   const baseName = String(task?.base_branch || handoff?.story?.base_branch || '').trim();
-  const base = baseName && !baseName.startsWith('-') ? run('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseName + '^{commit}'], worktree) : null;
+  const base = alive && baseName && !baseName.startsWith('-') ? run('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseName + '^{commit}'], worktree) : null;
   const ahead = base ? Number(run('git', ['rev-list', '--count', base + '..HEAD'], worktree) || 0) : 0;
-  // Plan 문서·handoff·검증 스냅샷 같은 워크플로 산출물(tmp/)은 구현 변경으로 세지 않는다(tmp/ 를 무시하지 않는 저장소)
-  const dirty = (run('git', ['status', '--porcelain', '--', '.', ':(exclude,top)tmp'], worktree) || '').split('\n').filter(Boolean).length;
-  const { intent, ranges } = parsePlanDoc(fs.readFileSync(planDoc, 'utf8'));
+  // 추적 파일 변경은 경로와 관계없이 세고, 미추적 파일은 tmp/ 아래 워크플로 산출물(Plan 문서·handoff·검증 스냅샷)을 뺀다
+  const dirty = alive ? (run('git', ['status', '--porcelain', '--untracked-files=all'], worktree) || '').split('\n').filter((l) => l && !(l.startsWith('?? ') && l.slice(3).replace(/^"/, '').startsWith('tmp/'))).length : 0;
 
   const steps = [{ id: 'plan', title: 'Plan 작성' }];
   const rangeIds = ranges.length ? ranges.map((_, i) => 'r' + (i + 1)) : ['impl'];
@@ -66,33 +108,26 @@ export function importWorktree(worktree, { store = ps.storeRoot(), now = new Dat
 
   // 시각은 파일 수정 시각·커밋·PR 에서 추정한다. 리뷰 중 Plan 을 고치면 Plan 수정 시각이 PR 보다 늦을 수 있어,
   // 각 시각을 뒤 단계 시각 이하로 잘라 Step 순서와 시간 순서가 어긋나지 않게 한다.
-  const earliest = (...dates) => dates.filter(Boolean).sort((a, b) => a - b)[0] || null;
-  const snapshotAt = mtime(path.join(worktree, 'tmp', 'validation-snapshot.json'));
-  const pr = branch ? pullRequest(worktree, branch) : null;
+  const earliest = (...dates) => dates.filter((d) => d && Number.isFinite(d.getTime())).sort((a, b) => a - b)[0] || null;
+  const cwd = alive ? worktree : typeof meta.repo_path === 'string' && fs.existsSync(meta.repo_path) ? meta.repo_path : null;
+  const pr = branch && cwd ? cachedPullRequest(dir, { cwd, branch, now, store, pullRequest }) : null;
   const prAt = pr ? new Date(pr.createdAt) : null;
-  const doneAt = earliest(snapshotAt, prAt);
+  const snapshot = tmp('validation-snapshot.json');
+  const doneAt = earliest(snapshot ? mtime(snapshot) : null, prAt);
   const firstCommit = base ? run('git', ['log', '--reverse', '--format=%cI', base + '..HEAD'], worktree)?.split('\n')[0] : null;
-  const planAt = earliest(mtime(planDoc), doneAt, firstCommit ? new Date(firstCommit) : null);
-  const startAt = earliest(mtime(path.join(worktree, 'tmp', 'story-handoff.md')), planAt);
+  const planGuess = earliest(planDoc ? mtime(planDoc) : null, doneAt, firstCommit ? new Date(firstCommit) : null);
+  const handoffMd = tmp('story-handoff.md');
+  const startAt = earliest(handoffMd ? mtime(handoffMd) : null, planGuess) || earliest(new Date(meta.created_at), new Date(meta.imported_at)) || now;
+  const planAt = planGuess || startAt;
 
-  // 새 기록은 옆의 임시 디렉터리에 Plan·meta·Step 상태를 모두 만든 뒤 한 번에 바꾼다. 바꾸기 직전에 잠금 안에서 출처를 다시 확인해,
-  // PR 조회 중 에이전트가 직접 등록했으면 그 기록을 지우지 않는다. 준비 중 실패하면 기존 기록은 그대로다.
-  const prepared = fs.mkdtempSync(path.join(parent, '.' + path.basename(key) + '.import-'));
-  try {
-    const phase = buildRecord(prepared, { worktree, repoPath, branch, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now });
-    if (!ps.replaceImported(dir, prepared)) return { worktree, key, skipped: '에이전트가 직접 등록한 기록이 있음' };
-    return { worktree, key, phase };
-  } finally { fs.rmSync(prepared, { recursive: true, force: true }); }
-}
-
-function buildRecord(dir, { worktree, repoPath, branch, intent, task, handoff, steps, rangeIds, ahead, dirty, startAt, planAt, doneAt, pr, prAt, now }) {
-  const input = { intent: intent || task?.name || path.basename(worktree), steps };
-  if (handoff?.story?.title) input.story = handoff.story.title;
-  if (task?.issue_url) input.task = { issue_url: task.issue_url, ...(task.name ? { title: task.name } : {}) };
-  ps.initPlan(dir, input, startAt);
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ schema_version: 1, source: 'imported', imported_at: now.toISOString(), repo_path: repoPath, worktree_path: worktree, ...(branch ? { branch } : {}), activity_source: 'files', created_at: startAt.toISOString() }, null, 2) + '\n');
-
-  const tr = (id, to, at) => ps.transition(dir, { stepId: id, to, now: at, agent: 'main' });
+  // Step 상태를 시간 순서대로 메모리에서 전이시킨다(상태 파일과 같은 모양)
+  const merged = Object.create(null);
+  const tr = (id, to, at) => {
+    const iso = at.toISOString();
+    const entry = { state: to, started_at: merged[id]?.started_at || (to === 'IN_PROGRESS' ? iso : null), updated_at: iso, attempts: 0, agent: 'main' };
+    if (to === 'DONE') entry.finished_at = iso;
+    merged[id] = entry;
+  };
   let phase = 'Plan 작성 중';
   tr('plan', 'IN_PROGRESS', startAt);
   if (ahead || dirty || doneAt) { tr('plan', 'DONE', planAt); phase = '구현 중'; }
@@ -107,8 +142,17 @@ function buildRecord(dir, { worktree, repoPath, branch, intent, task, handoff, s
     if (pr.state === 'CLOSED') phase = 'PR #' + pr.number + ' 닫힘(병합 안 됨)';
     else {
       tr('review', 'IN_PROGRESS', prAt); phase = 'PR #' + pr.number + ' 리뷰 반영 중';
-      if (pr.state === 'MERGED') { tr('review', 'DONE', new Date(pr.mergedAt || prAt)); phase = 'PR #' + pr.number + ' 병합됨'; }
+      if (pr.state === 'MERGED') { tr('review', 'DONE', earliest(new Date(pr.mergedAt)) || prAt); phase = 'PR #' + pr.number + ' 병합됨'; }
     }
   }
-  return phase;
+  const story = text(handoff?.story?.title);
+  const issueUrl = text(task?.issue_url);
+  const plan = {
+    schema_version: 1, revision: 1, approval: 'approved', created_at: startAt.toISOString(),
+    intent: intent || text(task?.name) || path.basename(worktree || dir),
+    ...(story ? { story } : {}),
+    task: issueUrl ? { issue_url: issueUrl, ...(text(task?.name) ? { title: text(task.name) } : {}) } : {},
+    steps: steps.map((s) => ({ id: s.id, title: s.title, depends_on: s.depends_on || [], ...(s.detail ? { detail: s.detail } : {}) })),
+  };
+  return { plan, merged, phase };
 }

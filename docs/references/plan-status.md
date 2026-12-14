@@ -6,7 +6,7 @@
 
 - 실제 파일: `~/.local/share/plan-status/<저장소>/<worktree>/` (`PLAN_STATUS_STORE` 또는 `XDG_DATA_HOME` 으로 변경)
 - worktree 안의 `tmp/plan-status` 는 위 경로로 가는 심볼릭 링크다. `ult-flow.mjs wt-add` 가 worktree 를 만들거나 다시 쓸 때 만든다. 직접 만들 때는 `plan-status link`.
-- `link` 는 `meta.json` 에 현재 브랜치(`branch`)를 남긴다. 같은 worktree 경로에 다른 브랜치로 새 worktree 를 만들고 연결하면(`wt-add` 가 브랜치 번호로 같은 경로를 고르는 경우) 이전 기록을 같은 저장소 아래 `<worktree 이름>.archived-<시각>` 으로 옮기고(삭제하지 않음) 새 기록을 만든다. 옮긴 기록은 `meta.json` 의 `archived_at` 이 붙고 목록에서 `중단`(완료면 `종료`)으로 보인다. `branch` 가 없는 기존 기록은 그대로 쓴다. `import` 도 같은 기준으로 보관한 뒤 가져온다.
+- `link` 는 `meta.json` 에 현재 브랜치(`branch`)와 worktree 경로(`worktree_path`)를 남긴다. `link`·`import`·`init`(`--dir` 없이 worktree 에서 실행할 때)은 기록 디렉터리가 다른 작업의 것이면 기록을 옮기거나 지우지 않고 오류로 멈춘다. 같은 worktree 경로에 다른 브랜치로 새 worktree 를 만든 경우(`wt-add` 가 브랜치 번호로 같은 경로를 고르는 경우)는 `branch` 가 달라서, 같은 저장소에서 다른 부모 폴더에 같은 이름의 worktree 가 함께 있는 경우는 기록된 `worktree_path` 가 아직 있어서 멈춘다. 오류에 나온 기록 디렉터리를 다른 곳으로 옮기거나 지운 뒤(끝난 기록은 `prune`) 다시 실행한다. 기록된 worktree 가 사라졌고 브랜치가 같으면(worktree 이동) 이어 쓴다. `branch`·`worktree_path` 가 없는 기존 기록은 그대로 쓴다.
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
 - 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이거나 `tmp` 가 심볼릭 링크면 거부한다. 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없거나 중앙 저장소 밖을 가리키면 아무것도 쓰지 않고 멈춘다.
 - 기록은 자동으로 지우지 않는다. `prune` 이 `종료` Task 중 마지막 활동이 `--days`(기본 30)일보다 오래된 것을 보여주고, `--yes` 일 때만 지운다. `--include-stopped` 는 `중단` Task 도 대상에 넣는다.
@@ -16,7 +16,8 @@
 | `plan.rN.json` | Plan 개정본. 덮어쓰지 않고 번호를 늘린다 | `schemas/plan.schema.json` |
 | `status/<agent>.json` | 에이전트별 Step 상태와 이벤트 이력. 파일명은 담당 이름을 일대일로 인코딩한다(영문·숫자·`-` 는 그대로, 나머지 바이트는 `_XX`) | `schemas/plan-status.schema.json` |
 | `activity.json` | 마지막 활동 시각(정체 판정용) | - |
-| `meta.json` | 저장소·worktree 경로, 브랜치 | - |
+| `meta.json` | 저장소·worktree 경로, 브랜치, 활동 기준. 가져온 기록은 `source: "imported"`·`imported_at` | - |
+| `pr-cache.json` | 가져온 기록의 PR 조회 결과(1분 캐시, 지워도 됨) | - |
 
 ## Plan 입력
 
@@ -124,20 +125,26 @@ plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 
 
 ## 기존 작업 가져오기
 
-wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro)가 진행 중인 worktree 는 `wbs import <worktree 경로...>` 로 등록한다(경로를 주지 않으면 현재 디렉터리). 사람이 요청할 때만 실행하며 자동으로 다시 돌지 않는다. 다시 실행하면 기록을 새로 만든다.
+wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro)가 진행 중인 worktree 는 `wbs import <worktree 경로...>` 로 등록한다(경로를 주지 않으면 현재 디렉터리). 사람이 요청할 때만 실행한다. 등록은 한 번이면 되고, 다시 실행하면 등록 정보만 갱신한다.
 
-- Step 은 `tmp/current-plan.md` 의 `## 범위` 항목(번호 목록, 없으면 글머리표, 최대 8개)에 `Plan 작성`·`검증 게이트`·`PR 생성`·`PR 리뷰 반영` 을 붙여 만든다. 의도는 `## 의도` 첫 문단, Story·Issue 는 `tmp/story-handoff.json` 에서 읽는다.
-- 상태는 추정이다. 커밋이나 바뀐 파일이 있으면 구현 중, `tmp/validation-snapshot.json` 이 있으면 검증 중, 브랜치의 가장 최근 PR(`gh` 가 있을 때)이 열려 있으면 리뷰 반영 중, 병합됐으면 끝, 병합 없이 닫혔으면 `PR 생성` 까지 끝난 것으로 본다. 범위 항목별 시작·완료 시각은 기록이 없어 Plan 완료부터 검증 시작까지를 똑같이 나눈 값이다. 시각은 뒤 단계보다 늦지 않게 맞춘다(예: 리뷰 중 Plan 문서를 고쳐 수정 시각이 PR 보다 늦으면 Plan 완료는 첫 커밋·검증 시작·PR 생성 중 이른 시각으로 본다).
-- 정체 판정은 `files` 기준이라 가져온 뒤에도 worktree 의 파일 변경으로 갱신된다. 단계 진행은 다시 가져와야 반영된다.
-- 기록에는 `meta.json` 의 `source: "imported"` 가 붙는다. 에이전트가 `init` 으로 직접 등록한 기록은 덮어쓰지 않는다. 반대로 가져온 기록이 있는 worktree 에서 에이전트가 `init` 을 실행하면 가져온 기록을 지우고 새로 등록한다(활동 기준은 유지). `link` 만 하고 Plan 이 없는 상태도 가져오기로 채운다. worktree 에는 아무것도 쓰지 않는다(`tmp/plan-status` 링크도 만들지 않음). 메인 체크아웃과 `tmp/current-plan.md` 가 없는 곳은 건너뛴다.
+- `import` 는 기록 디렉터리에 `meta.json`(`source: "imported"`, `imported_at`, 저장소·worktree 경로, 브랜치, `activity_source: "files"`)만 쓴다. Plan·상태 파일은 쓰지 않는다. worktree 에는 아무것도 쓰지 않는다(`tmp/plan-status` 링크도 만들지 않음). 메인 체크아웃과 `tmp/current-plan.md` 가 없는 곳은 건너뛴다.
+- 진행 상태는 저장하지 않고 `list`·`show`·TUI 가 읽을 때마다 추정한다. 그래서 등록한 뒤 커밋·검증 스냅샷·PR 상태가 바뀌면 다음 조회에 반영된다. TUI 는 1초마다 다시 그리며, 같은 프로세스에서 추정 결과를 5초 동안 재사용한다.
+- Step 은 `tmp/current-plan.md` 의 `## 범위` 항목(번호 목록, 없으면 글머리표, 최대 8개)에 `Plan 작성`·`검증 게이트`·`PR 생성`·`PR 리뷰 반영` 을 붙여 만든다. 의도는 `## 의도` 첫 문단, Story·Issue 는 `tmp/story-handoff.json` 에서 읽는다(문자열이 아닌 값은 무시).
+- 상태 추정: 커밋이나 바뀐 파일이 있으면 구현 중, `tmp/validation-snapshot.json` 이 있으면 검증 중, 브랜치의 가장 최근 PR(`gh` 가 있을 때)이 열려 있으면 리뷰 반영 중, 병합됐으면 끝, 병합 없이 닫혔으면 `PR 생성` 까지 끝난 것으로 본다. 바뀐 파일은 추적 파일 변경을 경로와 관계없이 세고, 미추적 파일 중 `tmp/` 아래(Plan 문서·handoff·검증 스냅샷 같은 워크플로 산출물)는 세지 않는다. 범위 항목별 시작·완료 시각은 기록이 없어 Plan 완료부터 검증 시작까지를 똑같이 나눈 값이다. 시각은 뒤 단계보다 늦지 않게 맞춘다(예: 리뷰 중 Plan 문서를 고쳐 수정 시각이 PR 보다 늦으면 Plan 완료는 첫 커밋·검증 시작·PR 생성 중 이른 시각으로 본다).
+- PR 조회(`gh pr list`) 결과는 기록 디렉터리의 `pr-cache.json` 에 1분 동안 둔다. `gh` 가 없거나 실패하면 PR 이 없는 것으로 본다. 캐시를 쓰거나 읽지 못해도 무시한다.
+- worktree 가 사라지면 파일·커밋은 보지 못하고 PR 만 메인 체크아웃에서 기록된 브랜치로 조회한다. 목록에서는 다른 기록과 같은 규칙으로 PR 이 병합됐으면 `종료`, 아니면 `중단` 이다.
+- 에이전트가 `init` 으로 직접 등록한 기록은 덮어쓰지 않는다. 가져온 등록이 있는 worktree 에서 에이전트가 `init` 을 실행하면 `meta.json` 의 `source`·`imported_at` 만 지우고 정상 기록으로 시작한다(활동 기준 등은 유지). 등록과 `init` 은 같은 잠금을 써서 서로 덮어쓰지 않는다. `link` 만 하고 Plan 이 없는 상태도 가져오기로 등록할 수 있다.
+- `list` 는 가져온 기록 뒤에 `[추정] <단계>` 를 붙인다. `list --json`·`show --json` 에는 `source: "imported"`, `phase` 가 들어간다.
 
 ## 제한 사항
 
 - 저장 키는 `<메인 체크아웃 폴더 이름>/<worktree 폴더 이름>` 이다. 폴더 이름이 같은 서로 다른 저장소에서 같은 이름의 worktree 를 만들면 같은 기록 디렉터리를 함께 쓴다.
 - Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있어야 쓸 수 있다.
 - `files` 활동 기준은 파일을 읽기만 하는 단계를 활동으로 보지 못한다.
-- 같은 worktree 에서 브랜치 이름을 바꾼 뒤 `link` 를 다시 실행하면 다른 작업으로 보고 기록을 보관한다(보관본은 남는다).
-- 같은 저장소에서 다른 부모 폴더에 같은 이름의 worktree 를 만들면(`wt-add` 밖에서 직접 만든 경우) 두 worktree 가 같은 기록을 쓰고, `touch` 활동도 섞여 정체 경고가 늦어질 수 있다.
+- 같은 worktree 에서 브랜치 이름을 바꾼 뒤 `link` 를 다시 실행하면 다른 작업으로 보고 멈춘다. 같은 작업이면 `meta.json` 의 `branch` 를 고치거나 기록 디렉터리를 옮긴다.
+- `branch` 가 없는 기존 기록(브랜치를 기록하기 전에 만든 것)은 같은 경로에 다른 브랜치로 만든 새 worktree 에서도 그대로 이어 쓴다. 이전 작업인지 구별할 근거가 없어서다. 그 경우 기록 디렉터리를 직접 옮기거나 지운다.
+- 같은 저장소에서 다른 부모 폴더에 같은 이름의 worktree 를 만들면(`wt-add` 밖에서 직접 만든 경우) 두 번째 worktree 의 `link`·`import`·`init` 은 멈춘다. 다만 `tmp/plan-status` 링크를 직접 만들면 `touch` 는 링크 대상 기록의 worktree 를 확인하지 않아 활동이 섞여 정체 경고가 늦어질 수 있다.
+- 가져온 기록은 Plan 문서·커밋·PR 로 매번 추정하므로 사람이 Step 을 직접 진행·막힘으로 바꿀 수 없다(바꾸려면 `init` 으로 직접 등록). worktree 가 사라진 뒤에는 PR 상태만 반영된다.
 - `prune --yes` 는 고른 뒤 지우기 전까지 기록을 다시 확인하지 않는다. 30일 넘게 멈춘 종료 기록이 그 짧은 사이에 개정되는 경우는 다루지 않는다.
 - 담당 상태 파일명은 대소문자를 그대로 쓴다. 대소문자를 구분하지 않는 파일시스템(macOS 기본, Windows)에서 `QA`·`qa` 처럼 대소문자만 다른 담당을 한 Plan 에 함께 쓰면 두 번째 담당의 기록이 거부된다.
 - 이미 시작했거나 끝난 Step 에 개정으로 미완료 선행 Step 을 더해도 그 Step 의 상태는 되돌리지 않는다. 선행 조건은 시작(`step start`) 때만 확인한다.

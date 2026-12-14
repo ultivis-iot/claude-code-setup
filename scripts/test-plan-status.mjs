@@ -665,7 +665,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.ok(existsSync(fresh2));
 }
 
-// 가져오기(import): wbs 기록 없이 진행 중인 worktree 를 Plan 문서·git·PR 로 추정해 등록. worktree 에는 쓰지 않는다
+// 가져오기(import): 등록 정보(meta)만 쓰고, 진행 상태는 읽을 때마다 Plan 문서·git·PR 로 추정한다. worktree 에는 쓰지 않는다
 {
   const imp = await import('./lib/plan-status-import.mjs');
   const store = path.join(temporary, 'import-store');
@@ -690,58 +690,111 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   writeFileSync(path.join(wt, 'tmp/story-handoff.json'), JSON.stringify({ story: { title: '장치 API 이전', base_branch: 'main' }, tasks: [{ branch: '7-feature', base_branch: 'main', issue_url: 'https://example.invalid/o/r/issues/7', name: '장치 목록' }] }));
   writeFileSync(path.join(wt, 'tmp/story-handoff.md'), '#'); utimesSync(path.join(wt, 'tmp/story-handoff.md'), t(0), t(0));
   const key = path.join(store, 'import-repo', 'import-wt');
-  const steps = () => Object.fromEntries(ps.analyze(key, { now: t(200) }).steps.map((s) => [s.id, s.state]));
-  // Plan 만 있으면 Plan 작성 중
-  let r = imp.importWorktree(wt, { store, pullRequest: noPr });
+  // 조회마다 시각을 1분씩 넘겨 프로세스 안 5초 메모와 1분 PR 캐시를 지나게 한다(캐시 자체는 아래에서 따로 확인)
+  let clock = 200;
+  let pr = noPr;
+  const look = () => ps.analyze(key, { now: t(clock += 1), store, pullRequest: pr });
+  const steps = (info = look()) => Object.fromEntries(info.steps.map((s) => [s.id, s.state]));
+  // 등록은 meta.json 만 쓴다. Plan 만 있으면 Plan 작성 중
+  let r = imp.importWorktree(wt, { store, pullRequest: noPr, now: t(100) });
   assert.equal(r.phase, 'Plan 작성 중');
-  assert.deepEqual(Object.keys(steps()), ['plan', 'r1', 'r2', 'verify', 'pr', 'review']);
-  assert.equal(steps().plan, 'IN_PROGRESS');
-  // 커밋이 있으면 첫 범위부터 구현 중
+  assert.deepEqual(readdirSync(key).filter((n) => n !== 'pr-cache.json'), ['meta.json'], 'Plan·상태 파일을 쓰지 않는다(PR 캐시만 더해질 수 있음)');
+  const meta = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
+  assert.deepEqual(Object.keys(meta).sort(), ['activity_source', 'branch', 'created_at', 'imported_at', 'repo_path', 'schema_version', 'source', 'worktree_path']);
+  assert.equal(meta.source, 'imported'); assert.equal(meta.activity_source, 'files'); assert.equal(meta.branch, '7-feature');
+  assert.equal(meta.worktree_path, realpathSync(wt)); assert.equal(meta.imported_at, t(100).toISOString());
+  let info = look();
+  assert.equal(info.source, 'imported'); assert.equal(info.phase, 'Plan 작성 중');
+  assert.deepEqual(Object.keys(steps(info)), ['plan', 'r1', 'r2', 'verify', 'pr', 'review']);
+  assert.equal(steps(info).plan, 'IN_PROGRESS');
+  // 다시 가져오지 않아도 커밋을 더하면 다음 조회에 반영된다: 첫 범위부터 구현 중
   writeFileSync(path.join(wt, 'g'), 'y'); git(wt, 'add', '.'); git(wt, 'commit', '-qm', 'work');
-  r = imp.importWorktree(wt, { store, pullRequest: noPr });
-  assert.equal(r.phase, '구현 중');
-  assert.deepEqual(steps(), { plan: 'DONE', r1: 'IN_PROGRESS', r2: 'PENDING', verify: 'PENDING', pr: 'PENDING', review: 'PENDING' });
-  // 검증 스냅샷이 있으면 범위는 끝, 검증 중
+  info = look();
+  assert.equal(info.phase, '구현 중');
+  assert.deepEqual(steps(info), { plan: 'DONE', r1: 'IN_PROGRESS', r2: 'PENDING', verify: 'PENDING', pr: 'PENDING', review: 'PENDING' });
+  // 검증 스냅샷이 생기면 범위는 끝, 검증 중
   writeFileSync(path.join(wt, 'tmp/validation-snapshot.json'), '{}'); utimesSync(path.join(wt, 'tmp/validation-snapshot.json'), t(50), t(50));
-  r = imp.importWorktree(wt, { store, pullRequest: noPr });
-  assert.equal(r.phase, '검증 중');
-  assert.equal(steps().r2, 'DONE');
-  assert.equal(steps().verify, 'IN_PROGRESS');
-  // PR 이 있으면 리뷰 반영 중, 병합되면 끝
-  r = imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'OPEN', createdAt: t(60).toISOString() }) });
-  assert.equal(r.phase, 'PR #12 리뷰 반영 중');
-  assert.deepEqual(steps(), { plan: 'DONE', r1: 'DONE', r2: 'DONE', verify: 'DONE', pr: 'DONE', review: 'IN_PROGRESS' });
-  r = imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'MERGED', createdAt: t(60).toISOString(), mergedAt: t(90).toISOString() }) });
-  assert.equal(r.phase, 'PR #12 병합됨');
-  const info = ps.analyze(key, { now: t(200) });
+  info = look();
+  assert.equal(info.phase, '검증 중');
+  assert.equal(steps(info).r2, 'DONE'); assert.equal(steps(info).verify, 'IN_PROGRESS');
+  // PR 이 열리면 리뷰 반영 중, 병합되면 끝
+  pr = () => ({ number: 12, state: 'OPEN', createdAt: t(60).toISOString() });
+  info = look();
+  assert.equal(info.phase, 'PR #12 리뷰 반영 중');
+  assert.deepEqual(steps(info), { plan: 'DONE', r1: 'DONE', r2: 'DONE', verify: 'DONE', pr: 'DONE', review: 'IN_PROGRESS' });
+  pr = () => ({ number: 12, state: 'MERGED', createdAt: t(60).toISOString(), mergedAt: t(90).toISOString() });
+  info = look();
+  assert.equal(info.phase, 'PR #12 병합됨');
   assert.equal(info.story, '장치 API 이전');
   assert.equal(info.task.issue_url, 'https://example.invalid/o/r/issues/7');
-  const meta = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
-  assert.equal(meta.source, 'imported');
-  assert.equal(meta.activity_source, 'files');
-  assert.equal(ps.planFiles(key).length, 1, '다시 가져오면 기록을 새로 만든다(개정을 쌓지 않음)');
+  assert.equal(ps.listTasks(store, { now: t(clock += 1), pullRequest: pr }).find((x) => x.key === 'import-repo/import-wt').lifecycle, '종료');
+  assert.deepEqual(readdirSync(key).sort(), ['meta.json', 'pr-cache.json'], '조회는 PR 캐시 외에는 쓰지 않는다');
   assert.equal(existsSync(path.join(wt, 'tmp/plan-status')), false, 'worktree 에는 링크를 만들지 않는다');
   assert.equal(git(wt, 'status', '--porcelain'), '', 'worktree 파일을 바꾸지 않는다');
   // 병합 없이 닫힌 PR 은 리뷰 반영을 시작하지 않은 것으로 본다
-  r = imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'CLOSED', createdAt: t(60).toISOString() }) });
-  assert.equal(r.phase, 'PR #12 닫힘(병합 안 됨)');
-  assert.equal(steps().pr, 'DONE'); assert.equal(steps().review, 'PENDING');
+  pr = () => ({ number: 12, state: 'CLOSED', createdAt: t(60).toISOString() });
+  info = look();
+  assert.equal(info.phase, 'PR #12 닫힘(병합 안 됨)');
+  assert.equal(steps(info).pr, 'DONE'); assert.equal(steps(info).review, 'PENDING');
+  // gh 가 실패하면 PR 없음으로 본다
+  pr = () => { throw new Error('gh 실패'); };
+  assert.equal(look().phase, '검증 중');
   // Plan 문서를 PR 뒤에 고쳐도 시각 순서가 뒤집히지 않는다
   utimesSync(path.join(wt, 'tmp/current-plan.md'), t(150), t(150));
-  imp.importWorktree(wt, { store, pullRequest: () => ({ number: 12, state: 'OPEN', createdAt: t(60).toISOString() }) });
-  const ordered = ps.analyze(key, { now: t(200) }).steps;
+  pr = () => ({ number: 12, state: 'OPEN', createdAt: t(60).toISOString() });
+  const ordered = look().steps;
   const at = (id, f) => new Date(ordered.find((s) => s.id === id)[f]).getTime();
   assert.ok(at('plan', 'finished_at') <= at('r1', 'started_at') && at('r2', 'finished_at') <= at('verify', 'started_at') && at('verify', 'started_at') <= at('pr', 'finished_at'), '선행 Step 이 후행 Step 보다 늦게 끝나지 않는다');
-  // 가져온 기록은 에이전트가 init 하면 대체된다
+  // PR 조회는 1분 캐시: 1분 안에는 다시 조회하지 않고, 지나면 다시 조회한다
+  let calls = 0;
+  const counting = () => { calls++; return { number: 12, state: 'OPEN', createdAt: t(60).toISOString() }; };
+  const base0 = t(clock += 5).getTime();
+  ps.analyze(key, { now: new Date(base0), store, pullRequest: counting });
+  ps.analyze(key, { now: new Date(base0 + 30000), store, pullRequest: counting });
+  assert.equal(calls, 1, '1분 안에는 캐시를 쓴다');
+  ps.analyze(key, { now: new Date(base0 + 61000), store, pullRequest: counting });
+  assert.equal(calls, 2, '1분이 지나면 다시 조회한다');
+  const cache = JSON.parse(readFileSync(path.join(key, 'pr-cache.json'), 'utf8'));
+  assert.equal(cache.branch, '7-feature'); assert.equal(cache.pr.number, 12);
+  writeFileSync(path.join(key, 'pr-cache.json'), '{');
+  assert.equal(ps.analyze(key, { now: new Date(base0 + 70000), store, pullRequest: counting }).phase, 'PR #12 리뷰 반영 중', '깨진 캐시는 무시한다');
+  assert.equal(calls, 3);
+  // CLI list: 가짜 gh 의 PR 상태가 바뀌면 캐시가 지난 다음 호출에 반영된다
+  const fakeBin = path.join(temporary, 'fake-gh-bin');
+  const prFile = path.join(temporary, 'fake-gh-pr.json');
+  mkdirSync(fakeBin);
+  writeFileSync(path.join(fakeBin, 'gh'), '#!/bin/sh\ncat "$FAKE_GH_PR"\n', { mode: 0o755 });
+  const cliEnv = { ...process.env, PLAN_STATUS_STORE: store, FAKE_GH_PR: prFile, PATH: fakeBin + path.delimiter + path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin' };
+  const cliList = () => { const o = spawnSync(process.execPath, [cli, 'list'], { encoding: 'utf8', env: cliEnv }); assert.equal(o.status, 0, o.stderr); return o.stdout; };
+  rmSync(path.join(key, 'pr-cache.json'), { force: true });
+  writeFileSync(prFile, JSON.stringify([{ number: 31, state: 'OPEN', createdAt: t(60).toISOString() }]));
+  assert.match(cliList(), /진행 {2}import-repo\/import-wt .*\[추정\] PR #31 리뷰 반영 중/);
+  writeFileSync(prFile, JSON.stringify([{ number: 31, state: 'MERGED', createdAt: t(60).toISOString(), mergedAt: t(90).toISOString() }]));
+  assert.match(cliList(), /PR #31 리뷰 반영 중/, '1분 안에는 캐시한 PR 상태를 쓴다');
+  const stale = JSON.parse(readFileSync(path.join(key, 'pr-cache.json'), 'utf8'));
+  writeFileSync(path.join(key, 'pr-cache.json'), JSON.stringify({ ...stale, at: new Date(Date.now() - 61000).toISOString() }));
+  assert.match(cliList(), /종료 {2}import-repo\/import-wt .*\[추정\] PR #31 병합됨/);
+  // 가져온 등록은 에이전트가 init 하면 정상 기록으로 바뀐다(등록 정보만 있으므로 source 표시만 지운다)
   writeFileSync(path.join(temporary, 'import-plan.json'), JSON.stringify(base));
   const replaced = spawnSync(process.execPath, [cli, 'init', '--file', path.join(temporary, 'import-plan.json'), '--dir', key, '--store', store], { encoding: 'utf8' });
   assert.equal(replaced.status, 0, replaced.stderr);
   assert.deepEqual(ps.currentPlan(key).steps.map((s) => s.id), ['s1', 's2', 's3']);
-  assert.equal(ps.mergedSteps(key).verify, undefined, '가져온 상태 기록도 지운다');
+  assert.deepEqual(Object.keys(ps.mergedSteps(key)), [], '추정한 상태는 남지 않는다');
   const kept = JSON.parse(readFileSync(path.join(key, 'meta.json'), 'utf8'));
-  assert.equal(kept.source, undefined); assert.equal(kept.activity_source, 'files');
-  assert.match(imp.importWorktree(wt, { store, pullRequest: noPr }).skipped, /직접 등록/, '대체된 뒤에는 다시 가져오지 않는다');
-  // meta.json 이 없어도 Plan 이 있으면 직접 등록한 기록으로 보고 지우지 않는다
+  assert.equal(kept.source, undefined); assert.equal(kept.imported_at, undefined); assert.equal(kept.activity_source, 'files'); assert.equal(kept.branch, '7-feature');
+  assert.equal(ps.analyze(key, { now: t(clock += 1), store }).source, undefined, '이후에는 저장된 상태를 읽는다');
+  assert.match(imp.importWorktree(wt, { store, pullRequest: noPr }).skipped, /직접 등록/, '바뀐 뒤에는 다시 가져오지 않는다');
+  // 예전 형식(가져올 때 Plan·상태 파일을 쓰던 때)의 가져온 기록도 init 이 지우고 새로 등록한다
+  const legacy = path.join(store, 'import-repo', 'legacy-wt');
+  ps.initPlan(legacy, { intent: '예전', steps: [{ id: 'plan', title: 'Plan' }] });
+  ps.transition(legacy, { stepId: 'plan', to: 'IN_PROGRESS' });
+  writeFileSync(path.join(legacy, 'meta.json'), JSON.stringify({ schema_version: 1, source: 'imported', worktree_path: path.join(temporary, 'legacy-gone') }));
+  const prevStore = process.env.PLAN_STATUS_STORE; process.env.PLAN_STATUS_STORE = store;
+  try { ps.initPlan(legacy, base); } finally { if (prevStore === undefined) delete process.env.PLAN_STATUS_STORE; else process.env.PLAN_STATUS_STORE = prevStore; }
+  assert.deepEqual(ps.loadPlans(legacy).map((p) => p.revision), [1]);
+  assert.deepEqual(Object.keys(ps.mergedSteps(legacy)), []);
+  rmSync(legacy, { recursive: true, force: true });
+  // meta.json 이 없어도 Plan 이 있으면 직접 등록한 기록으로 보고 쓰지 않는다
   const noMeta = path.join(store, 'import-repo', 'no-meta-wt');
   const noMetaWt = path.join(temporary, 'no-meta-wt');
   git(repo, 'worktree', 'add', '-q', '-b', 'nm', noMetaWt);
@@ -749,7 +802,8 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   ps.initPlan(noMeta, base);
   assert.match(imp.importWorktree(noMetaWt, { store, pullRequest: noPr }).skipped, /직접 등록/);
   assert.deepEqual(ps.currentPlan(noMeta).steps.map((s) => s.id), ['s1', 's2', 's3']);
-  // 기록 위치가 중앙 저장소 밖을 가리키면 지우지 않는다
+  assert.equal(existsSync(path.join(noMeta, 'meta.json')), false);
+  // 기록 위치가 중앙 저장소 밖을 가리키면 쓰지 않는다
   const outWt = path.join(temporary, 'out-wt');
   git(repo, 'worktree', 'add', '-q', '-b', 'out', outWt);
   mkdirSync(path.join(outWt, 'tmp')); writeFileSync(path.join(outWt, 'tmp/current-plan.md'), doc);
@@ -759,6 +813,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   symlinkSync(outside, path.join(store, 'import-repo', 'out-wt'));
   assert.match(imp.importWorktree(outWt, { store, pullRequest: noPr }).skipped, /중앙 저장소 밖/);
   assert.deepEqual(readdirSync(outside).sort(), ['meta.json', 'status']);
+  rmSync(path.join(store, 'import-repo', 'out-wt'));
   // base_branch 가 옵션처럼 보여도 git 옵션으로 넘기지 않는다
   const optWt = path.join(temporary, 'opt-wt');
   git(repo, 'worktree', 'add', '-q', '-b', 'opt', optWt);
@@ -768,6 +823,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   writeFileSync(path.join(optWt, 'h'), 'z'); git(optWt, 'add', '.'); git(optWt, 'commit', '-qm', 'w');
   assert.equal(imp.importWorktree(optWt, { store, pullRequest: noPr }).phase, 'Plan 작성 중', 'base 를 쓰지 못하면 커밋 수로 판정하지 않는다');
   assert.equal(readdirSync(temporary).some((n) => n.startsWith('git-output-injected')), false, '옵션으로 해석돼 파일이 생기지 않는다');
+  // handoff 의 자료형이 틀려도(숫자 Story 제목·Issue URL) 조회가 실패하지 않는다
+  writeFileSync(path.join(optWt, 'tmp/story-handoff.json'), JSON.stringify({ story: { title: 3 }, tasks: [{ branch: 'opt', issue_url: 4, name: 5 }] }));
+  const odd = ps.analyze(path.join(store, 'import-repo', 'opt-wt'), { now: t(clock += 1), store, pullRequest: noPr });
+  assert.equal(odd.story, null); assert.deepEqual(odd.task, {});
   // 에이전트가 직접 등록한 기록은 덮어쓰지 않는다
   const own = path.join(temporary, 'import-wt2');
   git(repo, 'worktree', 'add', '-q', '-b', 'own', own);
@@ -785,6 +844,19 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const missing = spawnSync(process.execPath, [cli, 'import', path.join(temporary, 'no-such-dir')], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /오류: /);
+  // worktree 를 지우면 목록에서 중단(PR 이 병합됐으면 종료)으로 보인다
+  const goneWt = path.join(temporary, 'gone-wt');
+  git(repo, 'worktree', 'add', '-q', '-b', 'gone', goneWt);
+  mkdirSync(path.join(goneWt, 'tmp')); writeFileSync(path.join(goneWt, 'tmp/current-plan.md'), doc);
+  imp.importWorktree(goneWt, { store, pullRequest: noPr });
+  git(repo, 'worktree', 'remove', '--force', goneWt);
+  const lifecycleOf = (prFn) => ps.listTasks(store, { now: t(clock += 1), pullRequest: prFn }).find((x) => x.key === 'import-repo/gone-wt');
+  const stopped = lifecycleOf(noPr);
+  assert.equal(stopped.alive, false); assert.equal(stopped.lifecycle, '중단');
+  const queried = [];
+  const merged = lifecycleOf((cwd, branch) => { queried.push([cwd, branch]); return { number: 5, state: 'MERGED', createdAt: t(60).toISOString(), mergedAt: t(70).toISOString() }; });
+  assert.equal(merged.lifecycle, '종료');
+  assert.deepEqual(queried.filter(([, b]) => b === 'gone'), [[realpathSync(repo), 'gone']], 'worktree 가 없으면 메인 체크아웃에서 기록된 브랜치로 PR 을 조회한다');
 }
 
 // 리뷰 지적 회귀: 검증·전이·담당 파일·연결·가져오기·TUI 정리
@@ -874,15 +946,17 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(imp.importWorktree(wt, { store: store2, pullRequest: noPr }).skipped, /중앙 저장소 밖/);
   assert.deepEqual(readdirSync(outside), []);
 
-  // 가져오기: 조회 중 에이전트가 직접 등록하면 그 기록을 지우지 않는다
+  // 가져오기: 등록과 직접 등록(init)은 같은 잠금을 쓰고, 직접 등록한 뒤에는 가져오지 않는다
   const recordDir = relinked.dir;
   assert.ok(imp.importWorktree(wt, { store, pullRequest: noPr }).phase);
   assert.equal(JSON.parse(readFileSync(path.join(recordDir, 'meta.json'), 'utf8')).source, 'imported');
-  const racing = () => { const saved = process.env.PLAN_STATUS_STORE; process.env.PLAN_STATUS_STORE = store; try { ps.initPlan(recordDir, base); } finally { if (saved === undefined) delete process.env.PLAN_STATUS_STORE; else process.env.PLAN_STATUS_STORE = saved; } return null; };
-  assert.match(imp.importWorktree(wt, { store, pullRequest: racing }).skipped, /직접 등록/);
+  const savedStore = process.env.PLAN_STATUS_STORE; process.env.PLAN_STATUS_STORE = store;
+  try { ps.initPlan(recordDir, base, new Date(), { worktree: realpathSync(wt), branch: 'rv' }); }
+  finally { if (savedStore === undefined) delete process.env.PLAN_STATUS_STORE; else process.env.PLAN_STATUS_STORE = savedStore; }
+  assert.match(imp.importWorktree(wt, { store, pullRequest: noPr }).skipped, /직접 등록/);
   assert.deepEqual(ps.currentPlan(recordDir).steps.map((s) => s.id), ['s1', 's2', 's3']);
   assert.equal(JSON.parse(readFileSync(path.join(recordDir, 'meta.json'), 'utf8')).source, undefined);
-  assert.deepEqual(readdirSync(path.dirname(recordDir)).filter((n) => n.startsWith('.')), [], '준비용 임시 디렉터리·잠금이 남지 않는다');
+  assert.deepEqual(readdirSync(path.dirname(recordDir)).filter((n) => n.startsWith('.')), [], '잠금이 남지 않는다');
   assert.deepEqual(ps.listTasks(store).map((t) => t.key), ['review-repo/review-wt']);
   git(repo, 'worktree', 'remove', '--force', wt);
 
@@ -902,7 +976,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(written.join(''), /\x1b\[\?25h\x1b\[\?1049l$/, '커서와 화면을 복구한다');
 }
 
-// 2라운드 리뷰: 같은 경로 새 worktree, 분할 판정, 가져오기의 Plan 문서, 가져온 기록 교체
+// 2·3라운드 리뷰: 같은 경로의 다른 브랜치·같은 이름의 다른 worktree 는 옮기지 않고 멈춘다, 가져오기의 변경 집계
 {
   const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
   const store = path.join(temporary, 'r2-store');
@@ -910,57 +984,79 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'config', 'user.email', 't@example.invalid'); git(repo, 'config', 'user.name', 't'); git(repo, 'config', 'commit.gpgsign', 'false');
-  writeFileSync(path.join(repo, 'f'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  mkdirSync(path.join(repo, 'tmp'));
+  writeFileSync(path.join(repo, 'f'), 'x'); writeFileSync(path.join(repo, 'tmp/fixture.json'), '{}');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
   const wt = path.join(temporary, 'r2-42');
   git(repo, 'worktree', 'add', '-q', '-b', 'feature/42-first', wt);
   const first = ps.link(wt, { store });
   ps.initPlan(path.join(wt, 'tmp/plan-status'), base);
   ps.transition(path.join(wt, 'tmp/plan-status'), { stepId: 's1', to: 'IN_PROGRESS' });
   assert.equal(JSON.parse(readFileSync(path.join(first.dir, 'meta.json'), 'utf8')).branch, 'feature/42-first', 'link 는 브랜치를 기록한다');
+  const before = readdirSync(first.dir).sort();
   git(repo, 'worktree', 'remove', '--force', wt);
-  // 같은 경로에 다른 브랜치로 새 worktree: 이전 기록은 옆으로 옮기고(삭제 아님) 새 기록을 만든다
+  // 같은 경로에 다른 브랜치로 새 worktree: link·import·init 모두 기존 기록을 옮기지 않고 멈춘다
   git(repo, 'worktree', 'add', '-q', '-b', 'feature/42-second', wt);
+  raises(() => ps.link(wt, { store }), /다른 브랜치\(feature\/42-first\).*옮기거나 지운 뒤/);
+  const imp = await import('./lib/plan-status-import.mjs');
+  const noPr = () => null;
+  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
+  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n둘째\n\n## 범위\n\n1. 하나\n');
+  raises(() => imp.importWorktree(wt, { store, pullRequest: noPr }), /다른 브랜치/);
+  const cliImport = spawnSync(process.execPath, [cli, 'import', wt], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+  assert.equal(cliImport.status, 1); assert.match(cliImport.stderr, /다른 브랜치/);
+  symlinkSync(first.dir, path.join(wt, 'tmp/plan-status'));
+  writeFileSync(path.join(temporary, 'r2-plan.json'), JSON.stringify(base));
+  const cliInit = spawnSync(process.execPath, [cli, 'init', '--file', path.join(temporary, 'r2-plan.json')], { cwd: wt, encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+  assert.equal(cliInit.status, 1); assert.match(cliInit.stderr, /다른 브랜치/);
+  rmSync(path.join(wt, 'tmp/plan-status'));
+  assert.deepEqual(readdirSync(first.dir).sort(), before, '기존 기록은 그대로다');
+  assert.equal(ps.mergedSteps(first.dir).s1.state, 'IN_PROGRESS');
+  assert.deepEqual(readdirSync(path.dirname(first.dir)).filter((n) => n.includes('.archived-')), [], '보관 디렉터리를 만들지 않는다');
+  // 안내대로 기록을 옮기면 새로 연결한다
+  const moved = path.join(temporary, 'r2-moved-record');
+  spawnSync('mv', [first.dir, moved]);
   const second = ps.link(wt, { store });
   assert.equal(ps.currentPlan(second.dir), null, '새 작업은 이전 Plan 을 이어 쓰지 않는다');
   assert.equal(JSON.parse(readFileSync(path.join(second.dir, 'meta.json'), 'utf8')).branch, 'feature/42-second');
-  const archived = readdirSync(path.dirname(second.dir)).filter((n) => n.startsWith('r2-42.archived-'));
-  assert.equal(archived.length, 1, '이전 기록을 보관한다');
-  const archivedDir = path.join(path.dirname(second.dir), archived[0]);
-  assert.deepEqual(ps.currentPlan(archivedDir).steps.map((s) => s.id), ['s1', 's2', 's3']);
-  assert.equal(ps.mergedSteps(archivedDir).s1.state, 'IN_PROGRESS');
-  ps.initPlan(path.join(wt, 'tmp/plan-status'), base);
-  const byKey = Object.fromEntries(ps.listTasks(store).map((t) => [t.key, t.lifecycle]));
-  assert.equal(byKey['r2-repo/r2-42'], '진행');
-  assert.equal(byKey['r2-repo/' + archived[0]], '중단', '보관한 기록은 진행 중으로 보이지 않는다');
   // 같은 브랜치로 다시 link 하면 그대로 쓴다. branch 가 없는 기존 기록도 그대로 쓴다
+  ps.initPlan(path.join(wt, 'tmp/plan-status'), base, new Date(), { worktree: realpathSync(wt), branch: 'feature/42-second' });
   assert.equal(ps.link(wt, { store }).created, false);
-  assert.ok(ps.currentPlan(second.dir));
   const metaFile = path.join(second.dir, 'meta.json');
   const { branch: _b, ...legacy } = JSON.parse(readFileSync(metaFile, 'utf8'));
   writeFileSync(metaFile, JSON.stringify(legacy));
   ps.link(wt, { store });
-  assert.ok(ps.currentPlan(second.dir), 'branch 가 없는 기존 기록은 보관하지 않는다');
-  assert.equal(readdirSync(path.dirname(second.dir)).filter((n) => n.includes('.archived-')).length, 1);
+  assert.ok(ps.currentPlan(second.dir), 'branch 가 없는 기존 기록은 그대로 쓴다');
 
-  // 가져오기도 다른 브랜치의 직접 등록 기록을 건너뛰지 않고 보관한 뒤 가져온다
-  const imp = await import('./lib/plan-status-import.mjs');
-  const noPr = () => null;
-  git(repo, 'worktree', 'remove', '--force', wt);
-  git(repo, 'worktree', 'add', '-q', '-b', 'feature/42-third', wt);
-  mkdirSync(path.join(wt, 'tmp'), { recursive: true });
-  writeFileSync(path.join(wt, 'tmp/current-plan.md'), '## 의도\n\n셋째\n\n## 범위\n\n1. 하나\n');
-  const r = imp.importWorktree(wt, { store, pullRequest: noPr });
-  assert.equal(r.phase, 'Plan 작성 중', 'tmp/ 를 무시하지 않는 저장소에서 Plan 문서만 있으면 구현 전이다');
-  const imported = JSON.parse(readFileSync(metaFile, 'utf8'));
-  assert.equal(imported.source, 'imported');
-  assert.equal(imported.branch, 'feature/42-third');
-  assert.equal(readdirSync(path.dirname(second.dir)).filter((n) => n.includes('.archived-')).length, 2);
-  // 가져온 기록 교체는 같은 디렉터리 안에서 한다(디렉터리가 사라지는 구간이 없음)
-  const inode = lstatSync(second.dir).ino;
-  writeFileSync(path.join(wt, 'g'), 'y');
-  assert.equal(imp.importWorktree(wt, { store, pullRequest: noPr }).phase, '구현 중', '구현 파일이 있으면 구현 중');
-  assert.equal(lstatSync(second.dir).ino, inode);
-  assert.deepEqual(readdirSync(path.dirname(second.dir)).filter((n) => n.startsWith('.')), []);
+  // 같은 저장소에 같은 이름의 worktree 가 둘 있으면 두 번째는 첫 번째 기록을 쓰지 않고 멈춘다
+  const twinA = path.join(temporary, 'twin-a', 'task'); const twinB = path.join(temporary, 'twin-b', 'task');
+  mkdirSync(path.dirname(twinA)); mkdirSync(path.dirname(twinB));
+  git(repo, 'worktree', 'add', '-q', '-b', 'twin-a', twinA);
+  git(repo, 'worktree', 'add', '-q', '-b', 'twin-b', twinB);
+  const twin = ps.link(twinA, { store });
+  ps.initPlan(path.join(twinA, 'tmp/plan-status'), base);
+  raises(() => ps.link(twinB, { store }), /다른 worktree.*twin-a/);
+  writeFileSync(path.join(twinB, 'tmp/current-plan.md'), '## 의도\n\n쌍\n');
+  raises(() => imp.importWorktree(twinB, { store, pullRequest: noPr }), /다른 worktree/);
+  assert.equal(existsSync(path.join(twinB, 'tmp/plan-status')), false);
+  assert.equal(JSON.parse(readFileSync(path.join(twin.dir, 'meta.json'), 'utf8')).worktree_path, realpathSync(twinA));
+  // 첫 번째 worktree 가 사라진 뒤(경로 이동 등)에는 같은 브랜치면 이어 쓴다
+  git(repo, 'worktree', 'remove', '--force', twinB);
+  git(repo, 'worktree', 'move', twinA, twinB);
+  assert.equal(ps.link(twinB, { store }).dir, twin.dir);
+  assert.equal(JSON.parse(readFileSync(path.join(twin.dir, 'meta.json'), 'utf8')).worktree_path, realpathSync(twinB));
+  git(repo, 'worktree', 'remove', '--force', twinB);
+
+  // 가져오기의 변경 집계: tmp/ 아래 미추적 워크플로 산출물은 세지 않고, 추적 파일 변경은 경로와 관계없이 센다
+  const third = path.join(temporary, 'r2-third');
+  git(repo, 'worktree', 'add', '-q', '-b', 'third', third);
+  writeFileSync(path.join(third, 'tmp/current-plan.md'), '## 의도\n\n셋째\n\n## 범위\n\n1. 하나\n');
+  writeFileSync(path.join(third, 'tmp/validation-notes.txt'), 'x');
+  assert.equal(imp.importWorktree(third, { store, pullRequest: noPr }).phase, 'Plan 작성 중', 'tmp/ 를 무시하지 않는 저장소에서 Plan 문서만 있으면 구현 전이다');
+  const thirdDir = path.join(store, 'r2-repo', 'r2-third');
+  writeFileSync(path.join(third, 'tmp/fixture.json'), '{"a":1}');
+  assert.equal(ps.analyze(thirdDir, { now: new Date(Date.now() + 60000), store, pullRequest: noPr }).phase, '구현 중', 'tmp/ 아래 추적 파일 수정은 구현 변경이다');
+  git(repo, 'worktree', 'remove', '--force', third);
   git(repo, 'worktree', 'remove', '--force', wt);
 
   // 분할 판정: 한 Step 만 대신하는 서로 다른 새 Step 만 센다

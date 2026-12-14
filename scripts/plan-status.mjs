@@ -14,8 +14,8 @@ const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트
   list [--json]                            모든 Task 한 줄 요약
   show [--json]                            현재 worktree Task 의 트리·주의 필요 항목
   tui [--once]                             명령 없음과 같음 (--once: 한 화면만 출력)
-  import [worktree 경로...]                wbs 기록 없이 이미 진행 중인 worktree 를 Plan 문서·git·PR 로 추정해 등록
-                                           (경로 없으면 현재 디렉터리, 다시 실행하면 갱신, 직접 등록한 기록은 건드리지 않음)
+  import [worktree 경로...]                wbs 기록 없이 이미 진행 중인 worktree 를 등록(경로 없으면 현재 디렉터리).
+                                           진행 상태는 볼 때마다 Plan 문서·git·PR 로 추정(직접 등록한 기록은 건드리지 않음)
   prune [--days 30] [--include-stopped] [--yes]
                                            끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
 
@@ -89,7 +89,9 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
       case 'init': {
         if (options.activity && !ps.ACTIVITY_SOURCES.includes(options.activity)) throw new ps.PlanStatusError('활동 기준(--activity) 은 ' + ps.ACTIVITY_SOURCES.join('/') + ' 중 하나여야 합니다');
         const dir = resolveDir(options);
-        const p = ps.initPlan(dir, readInput(options.file));
+        // --dir 없이 현재 worktree 에서 실행하면 기록이 이 worktree·브랜치의 것인지 확인한다(link 와 같은 기준)
+        const context = options.dir ? {} : { worktree: fs.realpathSync(process.cwd()), branch: ps.currentBranch(process.cwd()) };
+        const p = ps.initPlan(dir, readInput(options.file), new Date(), context);
         if (options.activity) ps.setActivitySource(dir, options.activity);
         io.out('Plan 등록: r' + p.revision + ' (' + p.steps.length + ' Step), 활동 기준: ' + ps.activitySource(dir)); return 0;
       }
@@ -167,7 +169,7 @@ export function main(argv, io = { out: (s) => console.log(s), err: (s) => consol
         const tasks = ps.listTasks();
         if (options.json) { io.out(JSON.stringify(tasks, null, 2)); return 0; }
         if (!tasks.length) { io.out('등록된 Plan 이 없습니다'); return 0; }
-        for (const t of tasks) io.out(ps.clean(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : '')));
+        for (const t of tasks) io.out(ps.clean(t.lifecycle + '  ' + t.key + '  r' + t.revision + '  ' + t.progress.done + '/' + t.progress.total + ' (' + t.progress.percent + '%)' + (t.source === 'imported' ? '  [추정] ' + t.phase : '') + (t.attention.length ? '  ! ' + t.attention.map((a) => a.step + ':' + FLAG_LABEL[a.flag]).join(', ') : '')));
         return 0;
       }
       default: throw new ps.PlanStatusError('알 수 없는 명령: ' + command + ' (wbs help)');
