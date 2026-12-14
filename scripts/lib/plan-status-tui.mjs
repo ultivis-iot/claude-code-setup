@@ -4,6 +4,7 @@
 // 상세 화면: Step 행에서 Enter. 내용(detail), 완료 기준(verify), 막힌 사유, 기록(상태 변경·메모).
 // 플랜 화면: 표에서 Story·Task 행 Enter, 간트에서 s(Story)·p(Task). Story 플랜은 Task 목록, Task 플랜은 의도·개정·모든 Step. state.pages 스택에 쌓고 Esc/← 로 한 단계씩 돌아간다.
 import * as ps from './plan-status.mjs';
+import { createPrLookups, refreshPullRequests, ghPullRequest } from './plan-status-import.mjs';
 
 const ANSI = { reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m', red: '\x1b[31m', yellow: '\x1b[33m', green: '\x1b[32m', cyan: '\x1b[36m', blue: '\x1b[34m', sel: '\x1b[48;5;238m' };
 const PANEL_LINES = 6;
@@ -565,21 +566,29 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
 }
 
 // ---- 실행 ----
-// 대화형 TUI 는 1초 갱신 주기마다 새 PR 조회(gh)를 1건만 시작한다. 그 주기 안의 다시 그리기(갱신·키 입력·크기 변경)가 이 한도를 함께 쓰고,
-// 키 처리용 목록은 새 조회 없이 캐시만 쓴다. 그래서 키 입력이 멈추는 시간은 gh 한 건(최대 5초)이고, 나머지는 다음 주기에서 이어 조회한다.
-// --once·파이프 출력은 한 번만 그리므로 CLI list 와 같은 예산(목록 한 번에 10초)을 쓴다. listTasks 는 테스트용 교체 지점이다.
-const TUI_PR_LOOKUPS_PER_TICK = 1;
-export function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, listTasks = (options) => ps.listTasks(undefined, options) } = {}) {
+// 그리기와 키 처리는 PR 캐시(메모리+파일)만 읽고 gh 를 기다리지 않는다. 대화형 TUI 는 1초 갱신마다 조회할 차례인 Task 를
+// 백그라운드 조회기(createPrLookups, 동시 2건, Task 마다 1건, 확인 시각이 오래된 순서)에 넘기고, 조회가 끝날 때마다 다시 그린다.
+// --once·파이프 출력은 한 번만 그리므로 조회를 병렬로 끝까지 기다린 뒤(상한 10초) 그린다(Promise 를 돌려준다).
+// store·pullRequest·now 는 테스트용 교체 지점이다.
+const TUI_PR_CONCURRENCY = 2;
+export async function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, store = ps.storeRoot(), pullRequest = ghPullRequest, now = () => new Date() } = {}) {
   const state = initState();
-  const frame = (options) => render(listTasks(options), state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
-  if (once || !stdin.isTTY || !stdout.isTTY) { stdout.write(frame({}).join('\n') + '\n'); return; }
-  const tick = { left: TUI_PR_LOOKUPS_PER_TICK };
-  const draw = () => stdout.write('\x1b[H' + frame({ prBudget: tick }).join('\x1b[K\n') + '\x1b[K');
+  const tasksNow = () => ps.listTasks(store, { now: now() });
+  const frame = (tasks = tasksNow()) => render(tasks, state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
+  if (once || !stdin.isTTY || !stdout.isTTY) {
+    await refreshPullRequests(ps.prTargets(store, { now: now() }), { store, pullRequest, now: now() });
+    stdout.write(frame().join('\n') + '\n');
+    return;
+  }
+  const draw = (tasks) => stdout.write('\x1b[H' + frame(tasks).join('\x1b[K\n') + '\x1b[K');
   let timer = null; let finished = false;
-  // 종료와 오류 경로가 함께 쓰는 정리: 타이머·리스너를 풀고 raw 모드·커서·대체 화면을 되돌린다
+  const lookups = createPrLookups({ store, pullRequest, concurrency: TUI_PR_CONCURRENCY, onSettled: (_target, done) => { if (done && !finished) guard(draw)(); } });
+  const refresh = () => { const at = now(); lookups.schedule(ps.prTargets(store, { now: at }), at); };
+  // 종료와 오류 경로가 함께 쓰는 정리: 타이머·리스너·진행 중 조회를 풀고 raw 모드·커서·대체 화면을 되돌린다
   const finish = () => {
     if (finished) return; finished = true;
     if (timer) clearInterval(timer);
+    lookups.close();
     stdout.removeListener?.('resize', onResize);
     stdin.removeListener?.('data', onData);
     stdin.setRawMode(false); stdin.pause(); stdout.write('\x1b[?25h\x1b[?1049l');
@@ -593,20 +602,21 @@ export function runTui({ once = false, stdin = process.stdin, stdout = process.s
       process.exitCode = 1;
     }
   };
-  const onResize = guard(draw);
+  const onResize = guard(() => draw());
+  // 입력 조각 하나에 키가 여러 개여도 목록(git 상태 포함)은 한 번만 만든다
   const onData = guard((chunk) => {
+    const tasks = tasksNow();
     for (const key of parseKeys(chunk)) {
       if (key === 'r') continue;
-      const tasks = listTasks({ maxPrLookups: 0 });
       const result = handleKey(state, key, buildRows(tasks, state), tasks);
       if (result.quit) { finish(); return; }
     }
-    draw();
+    draw(tasks);
   });
   stdout.write('\x1b[?1049h\x1b[?25l');
   stdin.setRawMode(true); stdin.resume(); stdin.setEncoding('utf8');
-  guard(draw, true)();
-  timer = setInterval(guard(() => { tick.left = TUI_PR_LOOKUPS_PER_TICK; draw(); }), 1000);
+  guard(() => { draw(); refresh(); }, true)();
+  timer = setInterval(guard(() => { draw(); refresh(); }), 1000);
   stdout.on('resize', onResize);
   stdin.on('data', onData);
 }

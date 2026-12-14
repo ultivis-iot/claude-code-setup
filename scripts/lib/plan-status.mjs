@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { deriveImported, nativePullRequest, pullRequestRef, prCheckedAt, PR_LIST_BUDGET_MS } from './plan-status-import.mjs';
+import { deriveImported, nativePullRequest, pullRequestRef, prTargetOf, refreshPullRequests } from './plan-status-import.mjs';
 
 export const BLOCK_TYPES = ['decision', 'dependency', 'external', 'error'];
 export const DEFAULT_THRESHOLDS = { stallMinutes: 10, longMinutes: 30 };
@@ -477,17 +477,15 @@ export function loadThresholds(dir) {
   }
   return { ...DEFAULT_THRESHOLDS };
 }
-// 기록 하나의 진행률·주의 필요 항목. 가져온 기록(source: imported)은 저장된 상태 대신 worktree·git·PR 에서 그때그때 추정한다
-// (options.pullRequest: PR 조회 함수 교체, options.store: PR 캐시를 쓸 중앙 저장소,
-//  options.deadline: 이 시각(Date.now() 기준 ms)이 지나면 PR 을 새로 조회하지 않고 캐시만 쓴다,
-//  options.nativePr: false 면 hook 으로 기록한 Task 의 PR 은 조회하지 않는다(pull_request: null),
-//  options.prBudget: { left: n } 이면 새 PR 조회를 n 건까지만 시작한다(listTasks 의 maxPrLookups),
-//  options.freshPrOnly: 가져온 기록의 pr_known 을 이번 조회 성공이나 만료 전 캐시일 때만 true 로 본다(prune)).
-export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), pullRequest, deadline, prBudget, nativePr = true, freshPrOnly = false } = {}) {
+// 기록 하나의 진행률·주의 필요 항목. 가져온 기록(source: imported)은 저장된 상태 대신 worktree·git·PR 에서 그때그때 추정한다.
+// PR 은 캐시(pr-cache.json)만 읽고 gh 를 부르지 않는다. 조회는 refreshPullRequests(CLI)·createPrLookups(TUI)가 따로 한다.
+// (options.store: PR 캐시를 쓸 중앙 저장소, options.nativePr: false 면 hook 으로 기록한 Task 의 PR 은 보지 않는다(pull_request: null),
+//  options.freshPrOnly: 가져온 기록의 pr_known 을 만료 전(1분) 성공 캐시일 때만 true 로 본다(prune). 캐시는 now 기준으로 매번 다시 판정하고, now 보다 미래 시각의 캐시(시계가 뒤로 보정됨)는 만료로 본다,
+//  options.memo: false 면 가져온 기록의 추정 메모(5초)를 쓰지 않고 worktree·git 을 다시 읽는다(prune))
+export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir), store = storeRoot(), nativePr = true, freshPrOnly = false, memo = true } = {}) {
   const meta = readJson(path.join(dir, 'meta.json')) || {};
-  const prOptions = { now, store, deadline, prBudget, ...(pullRequest ? { pullRequest } : {}) };
   if (meta.source === 'imported') {
-    const derived = deriveImported(dir, meta, prOptions);
+    const derived = deriveImported(dir, meta, { now, store, memo, ...(freshPrOnly ? { maxFutureMs: 0 } : {}) });
     // 기록된 작업의 worktree 가 아니면(사라졌거나 다른 브랜치가 같은 경로를 씀) 그 경로의 파일 활동을 이 기록의 활동으로 세지 않는다
     const seen = derived.alive ? meta : { ...meta, worktree_path: undefined };
     // 예전 형식(가져올 때 Plan·상태를 저장하던 때)의 기록은 worktree 를 더 읽을 수 없고 PR 도 병합되지 않았으면 저장된 Plan·상태를 보여 준다.
@@ -503,7 +501,7 @@ export function analyze(dir, { now = new Date(), thresholds = loadThresholds(dir
   }
   const plan = currentPlan(dir);
   if (!plan) return null;
-  return { ...summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds }), pull_request: nativePr ? nativePullRequest(dir, meta, prOptions) : null };
+  return { ...summarize({ plan, plans: loadPlans(dir), merged: mergedSteps(dir), meta, touched: readJson(path.join(dir, 'activity.json'))?.last_activity || null, now, thresholds }), pull_request: nativePr ? nativePullRequest(dir, meta, { now }) : null };
 }
 function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
   const source = meta.activity_source || 'hook';
@@ -535,15 +533,22 @@ function summarize({ plan, plans, merged, meta, touched, now, thresholds }) {
 
 // ---- 정리 ----
 // 끝난(또는 worktree 가 지워진 채 멈춘) Task 기록 중 마지막 활동이 days 일보다 오래된 것을 고른다. apply 일 때만 지운다.
-// 가져온 기록은 이번에 PR 조회에 성공했거나 만료 전 캐시가 있을 때만 고른다. 조회 실패·시간 상한 때문에 만료된 캐시만 있으면 병합 여부가 바뀌었을 수 있어 고르지 않는다.
-// hook 으로 기록한 Task 는 저장된 상태로만 고르므로 PR 을 조회하지 않는다.
-export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now = new Date(), pullRequest } = {}) {
+// hook 으로 기록한 Task 는 저장된 상태로만 고르므로 PR 을 조회하지 않는다. 가져온 기록은 종료 여부가 PR 병합에서 나오므로 그 PR 만 조회하고(상한 10초),
+// 이번 조회 결과나 만료 전(판정 시각 기준 1분) 캐시가 있을 때만 고른다. 조회 실패·상한 때문에 만료된 캐시만 있으면 병합 여부가 바뀌었을 수 있어 고르지 않는다.
+// 조회를 기다리는 동안 활동·캐시가 바뀔 수 있어, 조회가 끝난 뒤 판정 시각(now 를 주입하지 않았으면 그때의 현재 시각)을 다시 잡고 추정 메모 없이 다시 읽어 고른다.
+// 인자 검사는 바로 던지고, 결과는 Promise 로 돌려준다.
+export function prune(store = storeRoot(), { days = 30, includeStopped = false, apply = false, now, pullRequest } = {}) {
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
-  const picked = listTasks(store, { now, nativePr: false, freshPrOnly: true, ...(pullRequest ? { pullRequest } : {}) }).filter((t) => {
+  return pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest });
+}
+async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest }) {
+  await refreshPullRequests(prTargets(store, { now: now || new Date(), nativePr: false }), refreshOptions(store, now, pullRequest));
+  const at = now || new Date();
+  const picked = listTasks(store, { now: at, nativePr: false, freshPrOnly: true, memo: false }).filter((t) => {
     if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
-    return last && (now - new Date(last)) / 86400000 > days;
+    return last && (at - new Date(last)) / 86400000 > days;
   });
   if (apply) for (const t of picked) {
     if (!isInsideStore(t.dir, store)) fail(t.dir + ' 이(가) 중앙 저장소 밖이라 지우지 않았습니다');
@@ -555,22 +560,18 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
 }
 
 // ---- 목록 ----
-// PR 조회는 목록 한 번에 PR_LIST_BUDGET_MS 안에서만 새로 시작한다(options.deadline 으로 바꿀 수 있음). 넘으면 남은 Task 는 캐시를 쓴다.
-// options.maxPrLookups 를 주면 새 PR 조회를 그 건수까지만 시작한다(0 이면 캐시만). options.prBudget({ left: n })을 직접 주면 여러 목록이 한도를 함께 쓴다(TUI 갱신 주기). 조회는 PR 을 가장 오래전에 확인한(또는 확인한 적 없는) 기록부터
-// 해서 예산이 기록 사이에 고르게 돈다. 출력 순서는 디렉터리 순서 그대로다.
-export function listTasks(store = storeRoot(), options = {}) {
-  const { maxPrLookups, ...rest } = options;
-  options = { deadline: Date.now() + PR_LIST_BUDGET_MS, ...rest, ...(Number.isFinite(maxPrLookups) ? { prBudget: { left: maxPrLookups } } : {}) };
-  const out = [];
-  let repos = [];
-  // . 으로 시작하는 이름(잠금 파일 등)은 기록이 아니다
+// 기록 디렉터리 목록(저장소/worktree). . 으로 시작하는 이름(잠금 파일 등)은 기록이 아니다
+function recordEntries(store) {
   const visible = (d) => d.isDirectory() && !d.name.startsWith('.');
-  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return out; }
-  const entries = repos.flatMap((repo) => fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
-  const infos = new Map();
-  for (const e of entries.map((x) => ({ ...x, checked: prCheckedAt(x.dir) })).sort((a, b) => a.checked - b.checked)) infos.set(e.dir, analyze(e.dir, { store, ...options }));
-  for (const { repo, wt, dir } of entries) {
-    const info = infos.get(dir);
+  let repos = [];
+  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return []; }
+  return repos.flatMap((repo) => fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
+}
+// 모든 Task 의 요약. PR 은 캐시만 읽는다(gh 를 기다리지 않음). 결과를 기다려 출력하는 CLI 는 listTasksAsync 를 쓴다
+export function listTasks(store = storeRoot(), options = {}) {
+  const out = [];
+  for (const { repo, wt, dir } of recordEntries(store)) {
+    const info = analyze(dir, { store, ...options });
     if (!info) continue;
     const meta = readJson(path.join(dir, 'meta.json')) || {};
     const alive = typeof info.alive === 'boolean' ? info.alive : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
@@ -578,4 +579,23 @@ export function listTasks(store = storeRoot(), options = {}) {
     out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
   }
   return out;
+}
+// refreshPullRequests 옵션. now 를 주입했으면 경과 시간도 주입 시계 기준(0)으로 재서 기록 시각이 now 에 고정된다(테스트의 가짜 시계)
+function refreshOptions(store, now, pullRequest) {
+  return { store, ...(now ? { now, clock: () => 0 } : {}), ...(pullRequest ? { pullRequest } : {}) };
+}
+// PR 조회 대상 목록(gh 는 부르지 않음). 목록에 나오는 기록만 넣는다: 가져온 기록, Plan 이 있는 hook 기록(link 만 한 기록은 빠짐). options.nativePr: false 면 가져온 기록만
+export function prTargets(store = storeRoot(), { now = new Date(), nativePr = true } = {}) {
+  return recordEntries(store).map(({ dir }) => prTargetOf(dir, { now })).filter((t) => t && (t.fallback === false || (nativePr && !!currentPlan(t.dir))));
+}
+// CLI 용: PR 을 비동기로 병렬 조회해(전체 상한 10초) 캐시를 갱신한 뒤 목록·분석 결과를 돌려준다
+export async function listTasksAsync(store = storeRoot(), { pullRequest, ...options } = {}) {
+  await refreshPullRequests(prTargets(store, options), refreshOptions(store, options.now, pullRequest));
+  return listTasks(store, options);
+}
+export async function analyzeAsync(dir, { pullRequest, ...options } = {}) {
+  const store = options.store || storeRoot();
+  const target = options.nativePr === false && readJson(path.join(dir, 'meta.json'))?.source !== 'imported' ? null : prTargetOf(dir, options.now ? { now: options.now } : {});
+  await refreshPullRequests([target], refreshOptions(store, options.now, pullRequest));
+  return analyze(dir, options);
 }
