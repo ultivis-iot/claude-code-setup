@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, utimesSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, utimesSync, symlinkSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1263,7 +1263,7 @@ if (process.platform !== 'win32') {
   const mergedPr = () => ({ number: 16, state: 'MERGED', createdAt: new Date(now.getTime() - 3600000).toISOString(), mergedAt: new Date(now.getTime() - 60000).toISOString() });
   imp.importWorktree(wt, { store, pullRequest: mergedPr, now });
   git(repo, 'worktree', 'remove', '--force', wt);
-  spawnSync('mv', [repo, repo + '-moved']);
+  renameSync(repo, repo + '-moved');
   let called = 0;
   const later = new Date(now.getTime() + 10 * 60000);
   const task = ps.listTasks(store, { now: later, pullRequest: () => { called++; return null; } }).find((x) => x.key === 'r7-repo/r7-wt');
