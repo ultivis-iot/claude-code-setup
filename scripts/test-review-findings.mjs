@@ -365,6 +365,13 @@ check('required checks must be present and green; unknown requirements are never
   // check 가 하나도 없으면(push 직후 CI 미등록) 요금제로 필수 check 를 못 읽는 저장소에서는 완료가 아니다
   const freeEmpty = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true });
   assert.equal(freeEmpty.complete, false);
+  // 리뷰 브리지 status 만 있으면 CI 등록 증거가 아니다(이름을 바꾼 경우 포함)
+  const reviewOnly = [{ name: 'ai-review', state: 'SUCCESS' }];
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: reviewOnly }).complete, false);
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, reviewStatus: 'bot-review', checks: [{ name: 'bot-review', state: 'SUCCESS' }] }).complete, false);
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [...reviewOnly, { name: 'ci', conclusion: 'SUCCESS' }] }).complete, true);
+  // 필수 check 를 읽을 수 있는 저장소는 이전과 같다(리뷰 status 만 있어도 필수 check 가 없으면 완료)
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], checks: reviewOnly }).complete, true);
   // 호출자가 필수 check 를 넘기지 않으면 모르는 것으로 본다
   assert.equal(assess({ headSha: HEAD, comments: clean, prFiles: PR_FILES, authorAssociation: 'MEMBER' }).complete, false);
 });
@@ -480,12 +487,13 @@ try {
     const view = { headRefOid: head, baseRefName: 'main', files: [{ path: 'a.mjs' }], statusCheckRollup: [{ name: 'ci', conclusion: 'FAILURE' }, { context: 'lint', state: 'SUCCESS' }] };
     const rules = [{ type: 'deletion' }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'lint' }] } }];
     const comments = [{ id: 7, created_at: 't', login: 'isaac-notion-bot', body: block({ head_sha: head, findings: [finding('via-gh')] }) }];
+    const cleanComments = [{ id: 8, created_at: 't', login: 'isaac-notion-bot', body: block({ head_sha: head }) }];
     writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}
 const args = process.argv.slice(2);
 require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const out = (s) => process.stdout.write(s + '\\n');
-if (args[0] === 'pr' && args[1] === 'view') out(${JSON.stringify(JSON.stringify(view))});
-else if (args[0] === 'api' && args[1].endsWith('/comments')) for (const c of ${JSON.stringify(comments)}) out(JSON.stringify(c));
+if (args[0] === 'pr' && args[1] === 'view') { const v = ${JSON.stringify(view)}; if (process.env.FAKE_ROLLUP) v.statusCheckRollup = JSON.parse(process.env.FAKE_ROLLUP); out(JSON.stringify(v)); }
+else if (args[0] === 'api' && args[1].endsWith('/comments')) for (const c of (process.env.FAKE_CLEAN ? ${JSON.stringify(cleanComments)} : ${JSON.stringify(comments)})) out(JSON.stringify(c));
 else if (args[0] === 'api' && args[1].includes('/pulls/')) out('MEMBER');
 else if (args[0] === 'api' && args[1] === 'repos/o/r/rules/branches/main?per_page=100') {
   if (process.env.FAKE_RULES === 'fail') { process.stderr.write('gh: Server Error (HTTP 500)'); process.exit(1); }
@@ -539,6 +547,12 @@ else { process.stderr.write('unexpected gh ' + args.join(' ')); process.exit(1);
     // GitHub Free 의 private 저장소: 요금제가 rulesets·브랜치 보호를 막는 403 은 '모름' 이 아니라 '필수 check 없음' 이다
     const free = status({ FAKE_RULES: 'plan', FAKE_PROTECTION: 'plan' });
     assert.deepEqual([free.checks.required, free.checks.required_unknown, free.checks.required_unsupported], [[], false, true]);
+    // 요금제 403 + 지적 없는 보고서: CI 가 성공했으면 CLI 도 완료, rollup 이 비었거나 리뷰 status 만 있으면 완료가 아니다
+    const freeEnv = { FAKE_RULES: 'plan', FAKE_PROTECTION: 'plan', FAKE_CLEAN: '1' };
+    assert.equal(status({ ...freeEnv, FAKE_ROLLUP: JSON.stringify([{ context: 'ai-review', state: 'SUCCESS' }, { name: 'ci', conclusion: 'SUCCESS' }]) }).complete, true);
+    assert.equal(status({ ...freeEnv, FAKE_ROLLUP: '[]' }).complete, false);
+    assert.equal(status({ ...freeEnv, FAKE_ROLLUP: JSON.stringify([{ context: 'ai-review', state: 'SUCCESS' }]) }).complete, false);
+    assert.equal(status({ ...freeEnv, REVIEW_STATUS_CONTEXT: 'bot-review', FAKE_ROLLUP: JSON.stringify([{ context: 'bot-review', state: 'SUCCESS' }]) }).complete, false);
     // rulesets 만 요금제로 막히고 브랜치 보호가 읽히면 그 필수 check 를 기다린다
     const rulesPlan = status({ FAKE_RULES: 'plan', FAKE_PROTECTION: JSON.stringify({ contexts: ['build'] }) });
     assert.deepEqual([rulesPlan.checks.required, rulesPlan.checks.missing_required, rulesPlan.checks.required_unsupported, rulesPlan.complete], [['build'], ['build'], true, false]);

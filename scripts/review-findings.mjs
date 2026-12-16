@@ -22,6 +22,8 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_BOT = "isaac-notion-bot";
 export const DEFAULT_ROUND_CAP = 3;
+// 리뷰 브리지가 현재 HEAD 에 거는 commit status 이름. 브리지의 REVIEW_STATUS_CONTEXT 와 같은 값이다.
+export const DEFAULT_REVIEW_STATUS = "ai-review";
 const DECISIONS = new Set(["fixed", "wrong", "intentional", "irrelevant"]);
 const FIXABLE_PROVENANCE = new Set(["introduced", "ported", "uncertain"]);
 const BLOCK = /<!-- ocr-review:v1 (.*?) -->/gs;
@@ -173,7 +175,7 @@ function classify(finding, { ledger, changedSince, partial, prFiles, authorAssoc
  * resolved·rejected·pre_existing 은 리뷰 봇(통합 pass)의 판정을 그대로 믿는다. 완료는 merge 전 사람 확인을
  * 대신하지 않는다.
  */
-export function assess({ headSha, comments, checks = [], requiredChecks = null, requiredUnsupported = false, bot = DEFAULT_BOT, ledger = { decisions: {} }, roundCap = DEFAULT_ROUND_CAP, changedSince = () => false, prFiles = null, authorAssociation = null }) {
+export function assess({ headSha, comments, checks = [], requiredChecks = null, requiredUnsupported = false, reviewStatus = DEFAULT_REVIEW_STATUS, bot = DEFAULT_BOT, ledger = { decisions: {} }, roundCap = DEFAULT_ROUND_CAP, changedSince = () => false, prFiles = null, authorAssociation = null }) {
   const reports = comments
     .filter((c) => c.login === bot && isReport(c.body))
     .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
@@ -219,8 +221,9 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   // 상한 라운드에 지적이 남았으면 더 고치지 않고 사람에게 넘긴다.
   if (out.round_cap_reached && out.to_fix.length + out.needs_user.length) out.state = "round_cap";
   else out.state = out.to_fix.length ? "actionable" : out.needs_user.length ? "needs_user" : "clear";
-  // 요금제 때문에 필수 check 를 읽지 못한 저장소는 check 가 하나도 없으면 CI 가 아직 등록되지 않은 것일 수 있어 완료로 보지 않는다.
-  const noChecksYet = requiredUnsupported === true && checks.length === 0;
+  // 요금제 때문에 필수 check 를 읽지 못한 저장소는 리뷰 브리지 status 말고 다른 check 가 하나도 없으면 CI 가 아직
+  // 등록되지 않은 것일 수 있어 완료로 보지 않는다(리뷰 status 는 리뷰가 끝나면 생기므로 CI 등록의 증거가 아니다).
+  const noChecksYet = requiredUnsupported === true && !checks.some((c) => c.name !== reviewStatus);
   out.complete = out.state === "clear" && !partial && pendingChecks.length === 0 && requiredChecks !== null && missingRequired.length === 0 && !noChecksYet;
   return out;
 }
@@ -377,6 +380,7 @@ function main() {
       // --input(테스트용)에 required_checks 가 없으면 필수 check 가 없는 것으로 본다.
       requiredChecks: Object.hasOwn(data, "required_checks") ? data.required_checks : [],
       requiredUnsupported: data.required_checks_unsupported === true,
+      reviewStatus: process.env.REVIEW_STATUS_CONTEXT || DEFAULT_REVIEW_STATUS,
       bot: opt.bot || DEFAULT_BOT, ledger: readLedger(opt.pr), roundCap,
       changedSince: gitChangedSince(data.head_sha), prFiles: Array.isArray(data.files) ? data.files : null,
       authorAssociation: data.author_association ?? null,
