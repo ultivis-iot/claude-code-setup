@@ -164,8 +164,9 @@ function classify(finding, { ledger, changedSince, partial, prFiles, authorAssoc
  *   round_cap 상한 라운드인데 지적이 남았다. 고치지 않고 사람에게 넘긴다.
  *   clear     고칠 지적이 없다. 완료하려면 보고서가 complete 이고 checks 도 통과하고, 대상 브랜치의 필수 check 가
  *             현재 HEAD 에 있고 성공해야 한다(complete 필드). 필수 check 를 모르면(requiredChecks null) 완료가 아니다.
- *             요금제가 필수 check 를 허용하지 않는 저장소(GitHub Free 의 private 저장소)는 필수 check 가 없는 것이고
- *             (requiredChecks []), checks.required_unsupported 로 그 사실을 알린다.
+ *             요금제가 rulesets·브랜치 보호를 막은 저장소(GitHub Free 의 private 저장소)는 막힌 출처를 건너뛰고 다른
+ *             출처에서 읽은 필수 check 만 기다리며 checks.required_unsupported 로 알린다. 이때 check 가 하나도 없으면
+ *             CI 가 아직 등록되지 않은 것일 수 있어 완료가 아니다.
  * 틀림·의도됨·상관없음으로 기록한 지적은, 기록한 뒤 지적 위치의 파일이 바뀌었으면(changedSince) 다시
  * 연다. 해결 확인은 다음 리뷰 블록의 status=resolved 가 기록이다. 자동 수정은 PR 작성자가 OWNER·MEMBER·
  * COLLABORATOR 이고 지적 위치가 PR 이 바꾼 파일(prFiles) 안일 때만이다. 둘 중 하나를 모르면 고치지 않는다.
@@ -218,7 +219,9 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   // 상한 라운드에 지적이 남았으면 더 고치지 않고 사람에게 넘긴다.
   if (out.round_cap_reached && out.to_fix.length + out.needs_user.length) out.state = "round_cap";
   else out.state = out.to_fix.length ? "actionable" : out.needs_user.length ? "needs_user" : "clear";
-  out.complete = out.state === "clear" && !partial && pendingChecks.length === 0 && requiredChecks !== null && missingRequired.length === 0;
+  // 요금제 때문에 필수 check 를 읽지 못한 저장소는 check 가 하나도 없으면 CI 가 아직 등록되지 않은 것일 수 있어 완료로 보지 않는다.
+  const noChecksYet = requiredUnsupported === true && checks.length === 0;
+  out.complete = out.state === "clear" && !partial && pendingChecks.length === 0 && requiredChecks !== null && missingRequired.length === 0 && !noChecksYet;
   return out;
 }
 
@@ -277,11 +280,13 @@ function requiredChecksFor(slug, base) {
   if (typeof base !== "string" || !base) return unknown;
   const branch = encodeURIComponent(base);
   // 한 페이지(100개)로 읽는다. 꽉 차면 뒤에 더 있을 수 있으므로 모름으로 본다.
+  // 요금제가 막은 출처는 건너뛰고(unsupported), 다른 출처에서 읽은 필수 check 는 그대로 쓴다.
   const rules = ghTry(["api", `repos/${slug}/rules/branches/${branch}?per_page=100`]);
-  if (!rules.error && planUnsupported(rules)) return { names: [], unsupported: true };
-  if (rules.error || rules.status !== 0) return unknown;
   const names = [];
-  try {
+  let unsupported = false;
+  if (!rules.error && planUnsupported(rules)) unsupported = true;
+  else if (rules.error || rules.status !== 0) return unknown;
+  else try {
     const list = JSON.parse(rules.stdout);
     if (!Array.isArray(list) || list.length >= 100) return unknown;
     for (const rule of list) {
@@ -300,10 +305,9 @@ function requiredChecksFor(slug, base) {
       if (!contexts || !checks) return unknown;
       names.push(...contexts, ...checks);
     } catch { return unknown; }
-  } else if (planUnsupported(protection)) {
-    return { names: [...new Set(names)], unsupported: true };  // rulesets 는 읽혔지만 브랜치 보호는 요금제가 막음
-  } else if (!/HTTP 404/.test(protection.stderr || "")) return unknown;  // 404: 보호 없음 또는 필수 check 없음
-  return { names: [...new Set(names)], unsupported: false };
+  } else if (planUnsupported(protection)) unsupported = true;
+  else if (!/HTTP 404/.test(protection.stderr || "")) return unknown;  // 404: 보호 없음 또는 필수 check 없음
+  return { names: [...new Set(names)], unsupported };
 }
 
 function gitOk(argv) {

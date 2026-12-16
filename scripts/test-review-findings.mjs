@@ -362,6 +362,9 @@ check('required checks must be present and green; unknown requirements are never
   assert.deepEqual([free.checks.required_unknown, free.checks.required_unsupported], [false, true]);
   const freeRed = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [{ name: 'ci', conclusion: 'FAILURE' }] });
   assert.equal(freeRed.complete, false);
+  // check 가 하나도 없으면(push 직후 CI 미등록) 요금제로 필수 check 를 못 읽는 저장소에서는 완료가 아니다
+  const freeEmpty = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true });
+  assert.equal(freeEmpty.complete, false);
   // 호출자가 필수 check 를 넘기지 않으면 모르는 것으로 본다
   assert.equal(assess({ headSha: HEAD, comments: clean, prFiles: PR_FILES, authorAssociation: 'MEMBER' }).complete, false);
 });
@@ -534,8 +537,11 @@ else { process.stderr.write('unexpected gh ' + args.join(' ')); process.exit(1);
     const noneRequired = status({ FAKE_RULES: '[]' });
     assert.deepEqual([noneRequired.checks.required, noneRequired.checks.required_unknown], [[], false]);
     // GitHub Free 의 private 저장소: 요금제가 rulesets·브랜치 보호를 막는 403 은 '모름' 이 아니라 '필수 check 없음' 이다
-    const free = status({ FAKE_RULES: 'plan' });
+    const free = status({ FAKE_RULES: 'plan', FAKE_PROTECTION: 'plan' });
     assert.deepEqual([free.checks.required, free.checks.required_unknown, free.checks.required_unsupported], [[], false, true]);
+    // rulesets 만 요금제로 막히고 브랜치 보호가 읽히면 그 필수 check 를 기다린다
+    const rulesPlan = status({ FAKE_RULES: 'plan', FAKE_PROTECTION: JSON.stringify({ contexts: ['build'] }) });
+    assert.deepEqual([rulesPlan.checks.required, rulesPlan.checks.missing_required, rulesPlan.checks.required_unsupported, rulesPlan.complete], [['build'], ['build'], true, false]);
     // rulesets 는 읽히고 브랜치 보호만 요금제가 막으면 rulesets 의 필수 check 는 그대로 남는다
     const partialPlan = status({ FAKE_PROTECTION: 'plan' });
     assert.deepEqual([partialPlan.checks.required, partialPlan.checks.required_unknown, partialPlan.checks.required_unsupported], [['lint'], false, true]);

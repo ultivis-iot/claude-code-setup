@@ -114,7 +114,7 @@ push 실패 시 한 번은 rebase 후 재시도하고, 다시 실패하면 중�
 
 ## 라운드 종료
 
-- `status` 의 `complete` 가 `true` 일 때만 완료로 본다. 현재 HEAD 의 complete 보고서에 고칠 지적이 없고, PR 의 status check rollup 에 보이는 checks 가 모두 통과했고, 대상 브랜치의 필수 status check(rulesets 의 `required_status_checks` 와 브랜치 보호)가 현재 HEAD 에 모두 있고 성공한 상태다. 필수 check 가 아직 안 보이면 `checks.missing_required` 에 나오고 완료가 아니다(기다린다). 필수 check 를 조회하지 못하면 `checks.required_unknown` 이 `true` 이고 완료가 아니다. GitHub Free 의 private 저장소처럼 요금제가 rulesets·브랜치 보호를 막으면 필수 check 가 없는 것이므로 `checks.required_unsupported` 가 `true` 이고 보이는 checks 만으로 판정한다(이때 PR 의 checks 가 0건이면 CI 가 돌지 않은 것일 수 있어 완료 보고에 그 사실을 적는다)
+- `status` 의 `complete` 가 `true` 일 때만 완료로 본다. 현재 HEAD 의 complete 보고서에 고칠 지적이 없고, PR 의 status check rollup 에 보이는 checks 가 모두 통과했고, 대상 브랜치의 필수 status check(rulesets 의 `required_status_checks` 와 브랜치 보호)가 현재 HEAD 에 모두 있고 성공한 상태다. 필수 check 가 아직 안 보이면 `checks.missing_required` 에 나오고 완료가 아니다(기다린다). 필수 check 를 조회하지 못하면 `checks.required_unknown` 이 `true` 이고 완료가 아니다. GitHub Free 의 private 저장소처럼 요금제가 rulesets·브랜치 보호를 막으면 `checks.required_unsupported` 가 `true` 이고, 막힌 출처는 건너뛰되 다른 출처에서 읽은 필수 check 는 그대로 기다린다. 이때 PR 의 checks 가 하나도 없으면 CI 가 아직 등록되지 않은 것일 수 있어 완료가 아니다(기다린다)
 - 완료는 머지가 아니다. 완료 뒤 머지하지 않고, 머지 요청을 받으면 `~/.claude/docs/references/merge-readiness.md` 에 따라 최종 HEAD 기준 변경 브리프와 이해 확인 질문을 거친다
 - 다른 AI 리뷰도 신규 actionable 항목이 없어야 한다. 반복 지적/설명 완료 항목만 남은 경우는 완료로 본다
 - 수정, 코멘트, commit, push를 수행했다면 다음 리뷰가 필요하므로 완료로 보지 않는다
