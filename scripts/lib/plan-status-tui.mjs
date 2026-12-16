@@ -648,7 +648,7 @@ export async function runTui({ once = false, stdin = process.stdin, stdout = pro
         // 삭제 실패는 하단에 한 줄로 알리고 TUI 는 계속한다
         try {
           const r = remove(result.remove.keys, { force: result.remove.force });
-          if (r?.refused?.length) state.notice = '삭제하지 못함: ' + r.refused.map((x) => x.key + '(' + (x.reason === 'in_progress' ? '진행 중' : '기록 없음') + ')').join(', ');
+          if (r?.refused?.length) state.notice = '삭제하지 못함: ' + r.refused.map((x) => x.key + '(' + ({ in_progress: '진행 중', error: '삭제 실패' }[x.reason] || '기록 없음') + ')').join(', ');
         } catch (error) { state.notice = '삭제 실패: ' + (error?.message || error); }
         tasks = tasksNow();
         state.cursor = Math.min(state.cursor, Math.max(0, buildRows(tasks, state).length - 1));

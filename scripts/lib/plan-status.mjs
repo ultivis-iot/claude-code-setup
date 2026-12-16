@@ -549,7 +549,7 @@ function deleteRecord(dir, store) {
   try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch { /* 이미 없음 */ }
 }
 // 사용자가 고른 Task 기록 삭제. key 는 list 의 key(<저장소>/<worktree 이름>)와 정확히 일치해야 한다(경로 탈출·. 시작 이름은 not_found).
-// 진행 중 Task 는 force 가 없으면 지우지 않는다(in_progress). PR 은 캐시만 읽는다(gh 를 기다리지 않음).
+// 진행 중 Task 는 force 가 없으면 지우지 않는다(in_progress). 삭제 중 예외는 error. PR 은 캐시만 읽는다(gh 를 기다리지 않음).
 export function removeTasks(store = storeRoot(), keys = [], { force = false } = {}) {
   const byKey = new Map(listTasks(store, { nativePr: false }).map((t) => [t.key, t]));
   const removed = []; const refused = [];
@@ -558,7 +558,8 @@ export function removeTasks(store = storeRoot(), keys = [], { force = false } = 
     const t = parts.length === 2 && parts.every((p) => p && !p.startsWith('.')) ? byKey.get(key) : null;
     if (!t) { refused.push({ key, reason: 'not_found' }); continue; }
     if (t.lifecycle === '진행' && !force) { refused.push({ key, reason: 'in_progress' }); continue; }
-    deleteRecord(t.dir, store);
+    // 삭제 중 예외는 그 key 의 거부(error)로 기록하고 계속한다(앞서 지운 결과를 잃지 않음)
+    try { deleteRecord(t.dir, store); } catch { refused.push({ key, reason: 'error' }); continue; }
     byKey.delete(key);
     removed.push({ key, lifecycle: t.lifecycle });
   }

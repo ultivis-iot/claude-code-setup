@@ -10,7 +10,7 @@
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
 - 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이거나 `tmp` 가 심볼릭 링크면 거부한다. 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없거나 중앙 저장소 밖을 가리키면 아무것도 쓰지 않고 멈춘다.
 - 기록은 자동으로 지우지 않는다. `prune` 이 `종료` Task 중 마지막 활동이 `--days`(기본 30)일보다 오래된 것을 보여주고, `--yes` 일 때만 지운다. `--include-stopped` 는 `중단` Task 도 대상에 넣는다.
-- 사용자가 고른 기록은 `remove`(TUI 에서는 `d`)로 지운다. 종료 판정은 바꾸지 않는다. key 는 `list --json` 의 `key`(`<저장소>/<worktree 이름>`)와 정확히 일치해야 하고(`..`·절대경로·슬래시 개수 다름·`.` 으로 시작하는 이름은 `not_found`), `진행` Task 는 `--force` 가 없으면 `in_progress` 로 거부한다. 지우는 방식은 `prune` 과 같다(기록 디렉터리 삭제, 비게 된 저장소 디렉터리 정리). `--json` 출력은 `{"removed":[{"key","lifecycle"}],"refused":[{"key","reason"}]}` 이고 거부가 하나라도 있으면 종료 코드 1, key 가 없으면 사용법 오류(1)다. PR 은 캐시만 읽고 `gh` 를 기다리지 않는다.
+- 사용자가 고른 기록은 `remove`(TUI 에서는 `d`)로 지운다. 종료 판정은 바꾸지 않는다. key 는 `list --json` 의 `key`(`<저장소>/<worktree 이름>`)와 정확히 일치해야 하고(`..`·절대경로·슬래시 개수 다름·`.` 으로 시작하는 이름은 `not_found`), `진행` Task 는 `--force` 가 없으면 `in_progress` 로 거부한다. 삭제 중 예외가 나면 그 key 만 `error` 로 거부하고 나머지를 계속 처리한다. 지우는 방식은 `prune` 과 같다(기록 디렉터리 삭제, 비게 된 저장소 디렉터리 정리). `--json` 출력은 `{"removed":[{"key","lifecycle"}],"refused":[{"key","reason"}]}`(reason: `not_found`·`in_progress`·`error`)이고 거부가 하나라도 있으면 종료 코드 1, key 가 없으면 사용법 오류(1)다. PR 은 캐시만 읽고 `gh` 를 기다리지 않는다.
 
 | 파일 | 내용 | 스키마 |
 |---|---|---|

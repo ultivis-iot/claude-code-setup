@@ -50,7 +50,7 @@ function parse(argv) {
   return { positional, options };
 }
 const readInput = (file) => { if (!file) throw new ps.PlanStatusError('--file 이 필요합니다'); try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new ps.PlanStatusError(file + ' 을(를) 읽을 수 없습니다: ' + e.message); } };
-const REMOVE_REASON = { not_found: '기록 없음', in_progress: '진행 중, --force 필요' };
+const REMOVE_REASON = { not_found: '기록 없음', in_progress: '진행 중, --force 필요', error: '삭제 실패' };
 const SYMBOL = ps.STATE_SYMBOL;
 const FLAG_LABEL = ps.FLAG_LABEL;
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, utimesSync, symlinkSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, realpathSync, rmSync, existsSync, chmodSync, utimesSync, symlinkSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -706,8 +706,30 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   out = run('--json', 'r2/solo', '../x');
   assert.equal(out.status, 1);
   assert.deepEqual(JSON.parse(out.stdout), { removed: [], refused: [{ key: 'r2/solo', reason: 'in_progress' }, { key: '../x', reason: 'not_found' }] });
+  // --store 로 중앙 저장소 지정(HerdRabbit 호출 형태)
+  out = spawnSync(process.execPath, [cli, 'remove', '--force', '--json', '--store', store, 'r2/solo'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: '' } });
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { removed: [{ key: 'r2/solo', lifecycle: '진행' }], refused: [] });
+  assert.equal(existsSync(path.join(store, 'r2')), false);
+  // 삭제 중 예외(부모 디렉터리 쓰기 금지)는 그 key 만 error 로 거부하고, 앞서 지운 결과는 남는다
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    for (const k of ['e1/a', 'e2/b', 'e3/c']) ps.initPlan(path.join(store, k), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+    chmodSync(path.join(store, 'e2'), 0o555);
+    try {
+      const res = ps.removeTasks(store, ['e1/a', 'e2/b', 'e3/c'], { force: true });
+      assert.deepEqual(res.removed.map((x) => x.key), ['e1/a', 'e3/c']);
+      assert.deepEqual(res.refused, [{ key: 'e2/b', reason: 'error' }]);
+    } finally { chmodSync(path.join(store, 'e2'), 0o755); }
+    ps.removeTasks(store, ['e2/b'], { force: true });
+    ps.initPlan(path.join(store, 'e4/d'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+    chmodSync(path.join(store, 'e4'), 0o555);
+    try {
+      const cliOut = spawnSync(process.execPath, [cli, 'remove', '--force', 'e4/d'], { encoding: 'utf8', env });
+      assert.equal(cliOut.status, 1); assert.match(cliOut.stdout, /건너뜀: e4\/d {2}\(삭제 실패\)/);
+    } finally { chmodSync(path.join(store, 'e4'), 0o755); }
+    ps.removeTasks(store, ['e4/d'], { force: true });
+  }
   out = run('--force', 'r2/solo');
-  assert.equal(out.status, 0); assert.match(out.stdout, /^삭제: 진행 {2}r2\/solo$/m);
   out = run();
   assert.equal(out.status, 1); assert.match(out.stderr, /사용법: remove/);
 }

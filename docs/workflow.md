@@ -219,7 +219,7 @@ Task PR의 리뷰 코멘트가 Story 전체 설계나 다른 Task 범위에 해�
 | `cc <name\|num\|m>` | tmux 세션 + Claude Code 진입 |
 | `ccs` / `cca` | 세션 상태 / 모든 worktree에 세션 |
 | `dw <name\|num\|m>` | 환경 전환 (docker/DB/dev server) |
-| `wbs` | Plan 진행 상태 TUI(간트·표), `wbs list`·`wbs show` |
+| `wbs` | Plan 진행 상태 TUI(간트·표), `wbs list`·`wbs show`, `wbs remove <key>...`(TUI 는 `d`) |
 | `ult-init [setup\|check\|dw-hook]` | dev-tools 설정 |
 
 ---
