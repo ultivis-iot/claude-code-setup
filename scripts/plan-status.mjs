@@ -50,7 +50,6 @@ function parse(argv) {
   return { positional, options };
 }
 const readInput = (file) => { if (!file) throw new ps.PlanStatusError('--file 이 필요합니다'); try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new ps.PlanStatusError(file + ' 을(를) 읽을 수 없습니다: ' + e.message); } };
-const REMOVE_REASON = { not_found: '기록 없음', in_progress: '진행 중, --force 필요', error: '삭제 실패' };
 const SYMBOL = ps.STATE_SYMBOL;
 const FLAG_LABEL = ps.FLAG_LABEL;
 
@@ -179,7 +178,7 @@ export async function main(argv, io = { out: (s) => console.log(s), err: (s) => 
         if (options.json) io.out(JSON.stringify(r));
         else {
           for (const x of r.removed) io.out(ps.clean('삭제: ' + x.lifecycle + '  ' + x.key));
-          for (const x of r.refused) io.out(ps.clean('건너뜀: ' + x.key + '  (' + REMOVE_REASON[x.reason] + ')'));
+          for (const x of r.refused) io.out(ps.clean('건너뜀: ' + x.key + '  (' + (ps.REMOVE_REASON_LABEL[x.reason] || x.reason) + (x.reason === 'in_progress' ? ', --force 필요' : '') + ')'));
         }
         return r.refused.length ? 1 : 0;
       }

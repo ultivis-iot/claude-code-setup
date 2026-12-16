@@ -550,6 +550,8 @@ function deleteRecord(dir, store) {
 }
 // 사용자가 고른 Task 기록 삭제. key 는 list 의 key(<저장소>/<worktree 이름>)와 정확히 일치해야 한다(경로 탈출·. 시작 이름은 not_found).
 // 진행 중 Task 는 force 가 없으면 지우지 않는다(in_progress). 삭제 중 예외는 error. PR 은 캐시만 읽는다(gh 를 기다리지 않음).
+// remove 가 거부한 사유의 표시 문구(CLI·TUI 공용)
+export const REMOVE_REASON_LABEL = { not_found: '기록 없음', in_progress: '진행 중', error: '삭제 실패' };
 export function removeTasks(store = storeRoot(), keys = [], { force = false } = {}) {
   const byKey = new Map(listTasks(store, { nativePr: false }).map((t) => [t.key, t]));
   const removed = []; const refused = [];

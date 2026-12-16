@@ -729,7 +729,6 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     } finally { chmodSync(path.join(store, 'e4'), 0o755); }
     ps.removeTasks(store, ['e4/d'], { force: true });
   }
-  out = run('--force', 'r2/solo');
   out = run();
   assert.equal(out.status, 1); assert.match(out.stderr, /사용법: remove/);
 }
