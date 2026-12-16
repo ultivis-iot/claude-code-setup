@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `plan-status` remove AI 리뷰 4라운드 반영(PR #49). `prune` 은 읽을 수 없는 저장소 디렉터리가 있으면 일부만 정리하지 않고 경로를 알린 뒤 종료 코드 1 로 끝난다(`listTasks`·TUI 목록은 계속 건너뜀). TUI 삭제 확인 중 터미널이 좁아져 질문이 잘렸으면 `y` 를 승인으로 받지 않고 취소하며 `좁아서 삭제 불가` 를 보인다.
 - `plan-status remove [--force] [--json] <key>...` 와 TUI `d` 키로 사용자가 고른 Task·Story 기록을 지울 수 있다(`prune` 과 같은 삭제, `진행` Task 는 `--force`·TUI 이중 확인). 종료 판정 로직은 그대로다.
 - `plan-status` CLI 인자 해석 변경: 값을 받는 옵션(`--store`·`--dir`·`--days`·`--file` 등, `--note`·`--reason` 제외)은 값이 없거나 다음 토큰이 `--` 로 시작하면 저장소를 열기 전에 사용법 오류(1)로 끝나고, `--` 단독 토큰 뒤는 모두 위치 인자다(옵션 종료).
 - `plan-status prune` 도 기록 디렉터리를 같은 저장소 안 숨김 이름(`.removing-<무작위>`)으로 rename 한 뒤 지운다(`remove` 와 공용). rename 이 실패하면 기록이 그대로 남고, rename 뒤 정리 실패는 숨김 잔여물로 남겨 다음 삭제 때 정리한다.

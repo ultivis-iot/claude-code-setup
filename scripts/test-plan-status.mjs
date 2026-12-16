@@ -665,6 +665,20 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.match(out.stdout, /대상: 종료 {2}r\/new-done/);
   assert.match(out.stdout, /--yes/);
   assert.ok(existsSync(fresh2));
+  // 읽을 수 없는 저장소 디렉터리가 있으면 prune 은 일부만 정리하지 않고 오류로 멈춘다(목록은 그 저장소만 건너뜀)
+  if (process.getuid?.() !== 0) {
+    const locked = path.join(store, 'r');
+    chmodSync(locked, 0o000);
+    try {
+      await assert.rejects(() => ps.prune(store, { days: 0, apply: true, now: later }), /읽을 수 없는 저장소/);
+      const skipped = [];
+      assert.deepEqual(ps.listTasks(store, { onSkip: (p) => skipped.push(p) }), []);
+      assert.deepEqual(skipped.length, 1);
+      const cliOut = spawnSync(process.execPath, [cli, 'prune', '--days', '0', '--yes'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store } });
+      assert.equal(cliOut.status, 1); assert.match(cliOut.stderr, /읽을 수 없는 저장소/);
+    } finally { chmodSync(locked, 0o755); }
+    assert.ok(existsSync(fresh2), '읽지 못한 저장소의 기록은 지우지 않는다');
+  }
 }
 
 // 기록 삭제(remove): 종료·중단은 지우고 진행 중은 --force 가 있어야 지운다. key 는 list 의 key 와 정확히 일치해야 한다
@@ -887,6 +901,20 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
       assert.ok(ns.confirm, width + ' ' + key); assert.match(line1, /\(y\/N\)/);
       if (key === 'r/run') { tui.handleKey(ns, 'y', rowsOf(ns), tasks); assert.match(tui.render(tasks, ns, narrow).at(-1), /정말 지울까요\? \(y\/N\)/); }
     } else { assert.equal(ns.confirm, null, width + ' ' + key); assert.match(line1, /좁아서 삭제 불가/); }
+  }
+  // 확인이 떠 있는 동안 터미널이 좁아져 질문이 잘리면 y 는 승인이 아니라 취소다(첫 확인·두 번째 확인 모두)
+  for (const [key, presses] of [['r/fin', 1], ['r/run', 1], ['r/run', 2]]) {
+    const ns = tui.initState({ mode: 'table' });
+    select(ns, (x) => x.kind === 'task' && x.task.key === key);
+    tui.render(tasks, ns, { ...opts, width: 80 });
+    tui.handleKey(ns, 'd', rowsOf(ns), tasks);
+    assert.ok(ns.confirm, key);
+    if (presses === 2) { tui.handleKey(ns, 'y', rowsOf(ns), tasks); assert.equal(ns.confirm?.stage, 'force'); }
+    tui.render(tasks, ns, { ...opts, width: 20 });
+    const res = tui.handleKey(ns, 'y', rowsOf(ns), tasks);
+    assert.equal(res.remove, undefined, key + ' 잘린 질문의 y 는 삭제하지 않는다');
+    assert.equal(ns.confirm, null);
+    assert.match(tui.render(tasks, ns, { ...opts, width: 20 }).at(-1), /좁아서 삭제 불가/);
   }
   // 80열·긴 key: 이름을 줄여도 질문과 (y/N) 은 남는다
   {

@@ -140,7 +140,7 @@ function startRemove(state, row, mode) {
   // 질문과 (y/N) 이 폭에 들어가지 않으면(진행 중인 Task 가 있으면 두 번째 확인 문구도) 확인을 띄우지 않고 알린다
   const need = Math.max(cellWidth(confirm.pre + confirm.post), list.some((t) => t.lifecycle === '진행') ? cellWidth(forceQuestion(list.length)) : 0) + 1;
   if (state.width && need > state.width) { state.notice = NARROW_NOTICE; return; }
-  state.confirm = confirm;
+  state.confirm = { ...confirm, need };
 }
 // 확인 대기 중의 키. y 만 진행하고 나머지(q 포함)는 취소한다. 진행 중인 Task 가 있으면 첫 y 뒤에 한 번 더 묻는다.
 // 두 번째 확인을 띄울 때 진행 중인 Task 의 key 집합(forceKeys)을 고정하고, 마지막 y 에서는 그 집합만 force 로 지운다(확인하는 사이 새로 진행이 된 Task 는 거부됨).
@@ -150,6 +150,9 @@ const forceQuestion = (n) => '진행 중인 Task ' + n + '개가 포함됩니다
 function confirmKey(state, key, tasks) {
   const c = state.confirm; state.confirm = null;
   if (key !== 'y') return { quit: false };
+  // 확인이 떠 있는 동안 터미널이 좁아져 마지막으로 그린 질문이 잘렸으면 y 를 승인으로 받지 않고 취소한다(startRemove 와 같은 폭 기준)
+  const need = c.stage === 'force' ? cellWidth(forceQuestion(c.forceKeys.length)) + 1 : c.need;
+  if (state.width && need > state.width) { state.notice = NARROW_NOTICE; return { quit: false }; }
   if (c.stage === 'first') {
     const forceKeys = tasks.filter((t) => c.keys.includes(t.key) && t.lifecycle === '진행').map((t) => t.key);
     if (forceKeys.length) {

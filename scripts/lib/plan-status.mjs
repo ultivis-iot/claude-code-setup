@@ -580,7 +580,11 @@ export function removeTasks(store = storeRoot(), keys = [], { force = false, for
 async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest }) {
   await refreshPullRequests(prTargets(store, { now: now || new Date(), nativePr: false }), refreshOptions(store, now, pullRequest));
   const at = now || new Date();
-  const picked = listTasks(store, { now: at, nativePr: false, freshPrOnly: true, memo: false }).filter((t) => {
+  // 읽지 못한 저장소가 있으면 일부 기록만 정리하지 않고 오류로 멈춘다(목록 표시와 달리 건너뛰지 않음)
+  const skipped = [];
+  const listed = listTasks(store, { now: at, nativePr: false, freshPrOnly: true, memo: false, onSkip: (p, e) => skipped.push(p + ' (' + (e?.code || e?.message) + ')') });
+  if (skipped.length) throw new PlanStatusError('읽을 수 없는 저장소 디렉터리가 있어 정리하지 않았습니다: ' + skipped.join(', '));
+  const picked = listed.filter((t) => {
     if (t.source === 'imported' && t.pr_known === false) return false;
     if (!(t.lifecycle === '종료' || (includeStopped && t.lifecycle === '중단'))) return false;
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
@@ -600,18 +604,19 @@ function exactRecordDir(store, repoName, wtName) {
   const has = (parent, name) => { try { return fs.readdirSync(parent, { withFileTypes: true }).some((e) => e.name === name && e.isDirectory()); } catch (error) { if (missing(error)) return false; throw error; } };
   return has(store, repoName) && has(path.join(store, repoName), wtName) ? path.join(store, repoName, wtName) : null;
 }
-function recordEntries(store) {
+// onSkip: 읽지 못해 건너뛴 항목(ENOENT·ENOTDIR 이 아닌 오류)을 알린다. 목록은 건너뛰기만 하고, 지우는 쪽(prune)은 이를 드러낸다
+function recordEntries(store, onSkip = () => {}) {
   const visible = (d) => d.isDirectory() && isRecordName(d.name);
   let repos = [];
-  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return []; }
+  try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch (error) { if (!missing(error)) onSkip(store, error); return []; }
   // 저장소 디렉터리를 읽는 사이 다른 프로세스가 지웠으면(ENOENT) 그 항목만 건너뛴다
-  const children = (repo) => { try { return fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible); } catch { return []; } }; // 사라졌거나(ENOENT) 읽을 수 없는(권한 등) 저장소 디렉터리는 그 항목만 건너뛴다(다른 기록은 정상 출력)
+  const children = (repo) => { try { return fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible); } catch (error) { if (!missing(error)) onSkip(path.join(store, repo.name), error); return []; } }; // 사라졌거나(ENOENT) 읽을 수 없는(권한 등) 저장소 디렉터리는 그 항목만 건너뛴다(다른 기록은 정상 출력)
   return repos.flatMap((repo) => children(repo).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
 }
 // 모든 Task 의 요약. PR 은 캐시만 읽는다(gh 를 기다리지 않음). 결과를 기다려 출력하는 CLI 는 listTasksAsync 를 쓴다
-export function listTasks(store = storeRoot(), options = {}) {
+export function listTasks(store = storeRoot(), { onSkip, ...options } = {}) {
   const out = [];
-  for (const { repo, wt } of recordEntries(store)) {
+  for (const { repo, wt } of recordEntries(store, onSkip)) {
     const t = taskSummary(store, repo.name, wt.name, options);
     if (t) out.push(t);
   }
