@@ -356,6 +356,12 @@ check('required checks must be present and green; unknown requirements are never
   const unknown = judge({ headSha: HEAD, comments: clean, requiredChecks: null });
   assert.equal(unknown.complete, false);
   assert.equal(unknown.checks.required_unknown, true);
+  // 요금제가 필수 check 를 허용하지 않으면 필수 check 가 없는 것이고, 보이는 checks 가 통과하면 완료다
+  const free = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [{ name: 'ci', conclusion: 'SUCCESS' }] });
+  assert.equal(free.complete, true);
+  assert.deepEqual([free.checks.required_unknown, free.checks.required_unsupported], [false, true]);
+  const freeRed = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [{ name: 'ci', conclusion: 'FAILURE' }] });
+  assert.equal(freeRed.complete, false);
   // 호출자가 필수 check 를 넘기지 않으면 모르는 것으로 본다
   assert.equal(assess({ headSha: HEAD, comments: clean, prFiles: PR_FILES, authorAssociation: 'MEMBER' }).complete, false);
 });
@@ -480,10 +486,12 @@ else if (args[0] === 'api' && args[1].endsWith('/comments')) for (const c of ${J
 else if (args[0] === 'api' && args[1].includes('/pulls/')) out('MEMBER');
 else if (args[0] === 'api' && args[1] === 'repos/o/r/rules/branches/main?per_page=100') {
   if (process.env.FAKE_RULES === 'fail') { process.stderr.write('gh: Server Error (HTTP 500)'); process.exit(1); }
+  if (process.env.FAKE_RULES === 'plan') { out('{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}'); process.stderr.write('gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)'); process.exit(1); }
   out(process.env.FAKE_RULES || ${JSON.stringify(JSON.stringify(rules))});
 }
 else if (args[0] === 'api' && args[1] === 'repos/o/r/branches/main/protection/required_status_checks') {
   if (process.env.FAKE_PROTECTION === 'forbidden') { process.stderr.write('gh: Resource not accessible (HTTP 403)'); process.exit(1); }
+  if (process.env.FAKE_PROTECTION === 'plan') { process.stderr.write('gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)'); process.exit(1); }
   if (process.env.FAKE_PROTECTION) out(process.env.FAKE_PROTECTION);
   else { process.stderr.write('gh: Branch not protected (HTTP 404)'); process.exit(1); }
 }
@@ -502,7 +510,7 @@ else { process.stderr.write('unexpected gh ' + args.join(' ')); process.exit(1);
     assert.deepEqual(JSON.parse(eqRepo.stdout).checks, out.checks);
     assert.deepEqual(out.to_fix.map((f) => f.id), ['via-gh']);  // MEMBER 이고 PR 파일 안이라 자동 수정 대상
     // rulesets 의 필수 check(lint)와 브랜치 보호(404 = 없음)를 합친다
-    assert.deepEqual(out.checks, { total: 2, not_passed: ['ci'], required: ['lint'], missing_required: [], required_unknown: false });
+    assert.deepEqual(out.checks, { total: 2, not_passed: ['ci'], required: ['lint'], missing_required: [], required_unknown: false, required_unsupported: false });
     // 브랜치 보호의 필수 check 도 더한다(contexts 와 checks 둘 다)
     const both = status({ FAKE_PROTECTION: JSON.stringify({ contexts: ['build'], checks: [{ context: 'e2e' }] }) });
     assert.deepEqual(both.checks.required, ['lint', 'build', 'e2e']);
@@ -525,6 +533,14 @@ else { process.stderr.write('unexpected gh ' + args.join(' ')); process.exit(1);
     // 필수 check 가 하나도 없으면(빈 rules, 보호 404) 보이는 checks 만으로 판정한다
     const noneRequired = status({ FAKE_RULES: '[]' });
     assert.deepEqual([noneRequired.checks.required, noneRequired.checks.required_unknown], [[], false]);
+    // GitHub Free 의 private 저장소: 요금제가 rulesets·브랜치 보호를 막는 403 은 '모름' 이 아니라 '필수 check 없음' 이다
+    const free = status({ FAKE_RULES: 'plan' });
+    assert.deepEqual([free.checks.required, free.checks.required_unknown, free.checks.required_unsupported], [[], false, true]);
+    // rulesets 는 읽히고 브랜치 보호만 요금제가 막으면 rulesets 의 필수 check 는 그대로 남는다
+    const partialPlan = status({ FAKE_PROTECTION: 'plan' });
+    assert.deepEqual([partialPlan.checks.required, partialPlan.checks.required_unknown, partialPlan.checks.required_unsupported], [['lint'], false, true]);
+    // 요금제 문구가 없는 403 은 여전히 모름이다
+    assert.equal(status({ FAKE_PROTECTION: 'forbidden' }).checks.required_unsupported, false);
     const asked = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(asked.some((a) => a[0] === 'pr' && a.includes('o/r')), 'pr view uses --repo');
     assert.ok(asked.some((a) => a[1] === 'repos/o/r/issues/21/comments'));

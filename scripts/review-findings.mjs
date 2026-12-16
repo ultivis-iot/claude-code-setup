@@ -13,7 +13,7 @@
 // tmp/review-findings-<PR>.json 에 남긴다(오탐률 집계의 원천이자 같은 지적을 다시 고치지
 // 않기 위한 기록). stop-loop 는 완료 신호 없이 Ralph Loop 를 멈춘다(사람에게 넘기거나 라운드
 // 상한에 닿았을 때). --input 은 gh 대신 {head_sha, comments, checks, files, author_association, required_checks} JSON 을 읽는다(테스트용,
-// required_checks 가 없으면 필수 check 가 없는 것으로 본다).
+// required_checks 가 없으면 필수 check 가 없는 것으로 본다. required_checks_unsupported 는 요금제 때문에 필수 check 를 둘 수 없는 저장소다).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -164,13 +164,15 @@ function classify(finding, { ledger, changedSince, partial, prFiles, authorAssoc
  *   round_cap 상한 라운드인데 지적이 남았다. 고치지 않고 사람에게 넘긴다.
  *   clear     고칠 지적이 없다. 완료하려면 보고서가 complete 이고 checks 도 통과하고, 대상 브랜치의 필수 check 가
  *             현재 HEAD 에 있고 성공해야 한다(complete 필드). 필수 check 를 모르면(requiredChecks null) 완료가 아니다.
+ *             요금제가 필수 check 를 허용하지 않는 저장소(GitHub Free 의 private 저장소)는 필수 check 가 없는 것이고
+ *             (requiredChecks []), checks.required_unsupported 로 그 사실을 알린다.
  * 틀림·의도됨·상관없음으로 기록한 지적은, 기록한 뒤 지적 위치의 파일이 바뀌었으면(changedSince) 다시
  * 연다. 해결 확인은 다음 리뷰 블록의 status=resolved 가 기록이다. 자동 수정은 PR 작성자가 OWNER·MEMBER·
  * COLLABORATOR 이고 지적 위치가 PR 이 바꾼 파일(prFiles) 안일 때만이다. 둘 중 하나를 모르면 고치지 않는다.
  * resolved·rejected·pre_existing 은 리뷰 봇(통합 pass)의 판정을 그대로 믿는다. 완료는 merge 전 사람 확인을
  * 대신하지 않는다.
  */
-export function assess({ headSha, comments, checks = [], requiredChecks = null, bot = DEFAULT_BOT, ledger = { decisions: {} }, roundCap = DEFAULT_ROUND_CAP, changedSince = () => false, prFiles = null, authorAssociation = null }) {
+export function assess({ headSha, comments, checks = [], requiredChecks = null, requiredUnsupported = false, bot = DEFAULT_BOT, ledger = { decisions: {} }, roundCap = DEFAULT_ROUND_CAP, changedSince = () => false, prFiles = null, authorAssociation = null }) {
   const reports = comments
     .filter((c) => c.login === bot && isReport(c.body))
     .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
@@ -181,7 +183,7 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   const missingRequired = (requiredChecks || []).filter((name) => !checks.some((c) => c.name === name && passed(c)));
   const base = {
     head_sha: headSha,
-    checks: { total: checks.length, not_passed: pendingChecks.map((c) => c.name), required: requiredChecks || [], missing_required: missingRequired, required_unknown: requiredChecks === null },
+    checks: { total: checks.length, not_passed: pendingChecks.map((c) => c.name), required: requiredChecks || [], missing_required: missingRequired, required_unknown: requiredChecks === null, required_unsupported: requiredUnsupported === true },
     to_fix: [], needs_user: [], declined: [], pre_existing: [], rejected: [], resolved: [],
     round: null, round_cap: roundCap, round_cap_reached: false, complete: false,
   };
@@ -264,35 +266,44 @@ const checkNames = (list, pick) => {
   return names.every((n) => typeof n === "string" && n !== "") ? names : null;
 };
 
-// 대상 브랜치의 필수 status check 이름. rulesets 와 기존 브랜치 보호를 합친다. 알아내지 못하면 null(완료로 보지 않음).
+// GitHub 가 요금제 때문에 이 기능을 막았다는 403. GitHub Free 의 private 저장소는 rulesets 와 브랜치 보호를
+// 둘 수 없어서 필수 check 도 있을 수 없다. 다른 403(권한 부족 등)은 모름으로 남긴다.
+const planUnsupported = (r) => r.status !== 0 && /HTTP 403/.test(r.stderr || "") && /Upgrade to GitHub Pro|make this repository public/.test(`${r.stderr || ""}${r.stdout || ""}`);
+
+// 대상 브랜치의 필수 status check 이름. rulesets 와 기존 브랜치 보호를 합친다.
+// { names: 이름 배열 | null(알아내지 못함, 완료로 보지 않음), unsupported: 요금제 때문에 둘 수 없음 }
 function requiredChecksFor(slug, base) {
-  if (typeof base !== "string" || !base) return null;
+  const unknown = { names: null, unsupported: false };
+  if (typeof base !== "string" || !base) return unknown;
   const branch = encodeURIComponent(base);
   // 한 페이지(100개)로 읽는다. 꽉 차면 뒤에 더 있을 수 있으므로 모름으로 본다.
   const rules = ghTry(["api", `repos/${slug}/rules/branches/${branch}?per_page=100`]);
-  if (rules.error || rules.status !== 0) return null;
+  if (!rules.error && planUnsupported(rules)) return { names: [], unsupported: true };
+  if (rules.error || rules.status !== 0) return unknown;
   const names = [];
   try {
     const list = JSON.parse(rules.stdout);
-    if (!Array.isArray(list) || list.length >= 100) return null;
+    if (!Array.isArray(list) || list.length >= 100) return unknown;
     for (const rule of list) {
       if (rule?.type !== "required_status_checks") continue;
       const required = checkNames(rule.parameters?.required_status_checks, (c) => c?.context);
-      if (!required) return null;
+      if (!required) return unknown;
       names.push(...required);
     }
-  } catch { return null; }
+  } catch { return unknown; }
   const protection = ghTry(["api", `repos/${slug}/branches/${branch}/protection/required_status_checks`]);
   if (protection.status === 0) {
     try {
       const p = JSON.parse(protection.stdout);
       const contexts = checkNames(p?.contexts, (c) => c);
       const checks = p?.checks === undefined ? [] : checkNames(p.checks, (c) => c?.context);
-      if (!contexts || !checks) return null;
+      if (!contexts || !checks) return unknown;
       names.push(...contexts, ...checks);
-    } catch { return null; }
-  } else if (!/HTTP 404/.test(protection.stderr || "")) return null;  // 404: 보호 없음 또는 필수 check 없음
-  return [...new Set(names)];
+    } catch { return unknown; }
+  } else if (planUnsupported(protection)) {
+    return { names: [...new Set(names)], unsupported: true };  // rulesets 는 읽혔지만 브랜치 보호는 요금제가 막음
+  } else if (!/HTTP 404/.test(protection.stderr || "")) return unknown;  // 404: 보호 없음 또는 필수 check 없음
+  return { names: [...new Set(names)], unsupported: false };
 }
 
 function gitOk(argv) {
@@ -334,7 +345,8 @@ function loadFromGitHub(pr, repo) {
   const checks = (view.statusCheckRollup || []).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion, state: c.state }));
   // gh pr view 에는 작성자와 저장소의 관계가 없어 REST 응답에서 읽는다.
   const author = gh(["api", `repos/${slug}/pulls/${pr}`, "--jq", ".author_association"]).trim();
-  return { head_sha: view.headRefOid, comments, checks, files: (view.files || []).map((f) => f.path), author_association: author || null, required_checks: requiredChecksFor(slug, view.baseRefName) };
+  const required = requiredChecksFor(slug, view.baseRefName);
+  return { head_sha: view.headRefOid, comments, checks, files: (view.files || []).map((f) => f.path), author_association: author || null, required_checks: required.names, required_checks_unsupported: required.unsupported };
 }
 
 function main() {
@@ -360,6 +372,7 @@ function main() {
       headSha: data.head_sha, comments: data.comments, checks: data.checks || [],
       // --input(테스트용)에 required_checks 가 없으면 필수 check 가 없는 것으로 본다.
       requiredChecks: Object.hasOwn(data, "required_checks") ? data.required_checks : [],
+      requiredUnsupported: data.required_checks_unsupported === true,
       bot: opt.bot || DEFAULT_BOT, ledger: readLedger(opt.pr), roundCap,
       changedSince: gitChangedSince(data.head_sha), prFiles: Array.isArray(data.files) ? data.files : null,
       authorAssociation: data.author_association ?? null,
