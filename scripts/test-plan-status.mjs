@@ -751,8 +751,35 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const mixed = ps.removeTasks(store, ['q/bad', 'q/good'], { force: true });
   assert.ok(mixed.removed.some((x) => x.key === 'q/good'), '정상 key 는 지워진다');
   assert.equal(existsSync(path.join(store, 'q/good')), false);
-  assert.ok(mixed.refused.every((x) => x.key === 'q/bad'));
+  assert.deepEqual(mixed.refused, [{ key: 'q/bad', reason: 'error' }]);
+  assert.ok(existsSync(path.join(store, 'q/bad')), '손상된 기록은 지우지 않고 남긴다');
   rmSync(path.join(store, 'q'), { recursive: true, force: true });
+  // key 는 실제 디렉터리 엔트리 이름과 정확히 같아야 한다(철자·대소문자가 다르면 not_found, 기록은 남는다)
+  ps.initPlan(path.join(store, 'cs/Mixed'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  const spelled = ps.removeTasks(store, ['CS/Mixed', 'cs/mixed', 'cs/MIXED', 'cs/Mixed/'], { force: true });
+  assert.deepEqual(spelled.refused.map((x) => x.reason), ['not_found', 'not_found', 'not_found', 'not_found']);
+  assert.ok(existsSync(path.join(store, 'cs/Mixed')));
+  assert.deepEqual(ps.removeTasks(store, ['cs/Mixed'], { force: true }).removed.map((x) => x.key), ['cs/Mixed']);
+  // 목록을 읽는 사이 저장소 디렉터리가 지워져도(ENOENT) 그 항목만 건너뛴다
+  ps.initPlan(path.join(store, 'ghost/t'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  ps.initPlan(path.join(store, 'solid/t'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  {
+    const fsDefault = (await import('node:fs')).default; const originalReaddir = fsDefault.readdirSync; const ghost = path.join(store, 'ghost');
+    fsDefault.readdirSync = (p, ...rest) => { if (p === ghost) rmSync(ghost, { recursive: true, force: true }); return originalReaddir(p, ...rest); };
+    try { assert.deepEqual(ps.listTasks(store).map((x) => x.key).filter((k) => k !== 'p/keep'), ['solid/t']); } finally { fsDefault.readdirSync = originalReaddir; }
+  }
+  rmSync(path.join(store, 'solid'), { recursive: true, force: true });
+  // 탐색 권한 오류(ENOENT·ENOTDIR 이 아닌 오류)는 그 key 의 error 로 기록하고 다음 key 를 계속 지운다
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    for (const k of ['e5/x', 'e6/y']) ps.initPlan(path.join(store, k), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+    chmodSync(path.join(store, 'e5'), 0o000);
+    try {
+      const res = ps.removeTasks(store, ['e5/x', 'e6/y'], { force: true });
+      assert.deepEqual(res.refused, [{ key: 'e5/x', reason: 'error' }]);
+      assert.deepEqual(res.removed.map((x) => x.key), ['e6/y']);
+    } finally { chmodSync(path.join(store, 'e5'), 0o755); }
+    ps.removeTasks(store, ['e5/x'], { force: true });
+  }
   // 확인받은 집합(forceKeys)만 진행 중이어도 지운다. 그 뒤 새로 진행이 된 Task 는 거부한다
   for (const k of ['f/old', 'f/new']) ps.initPlan(path.join(store, k), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
   const scoped = ps.removeTasks(store, ['f/old', 'f/new'], { forceKeys: ['f/old'] });
@@ -813,11 +840,35 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   s = tui.initState({ mode: 'table' });
   select(s, (x) => x.kind === 'task' && x.task.key === 'r/fin'); tui.render(tasks, s, opts);
   tui.handleKey(s, 'd', rowsOf(s).reverse(), tasks);
-  assert.equal(s.confirm?.label, 'r/fin');
+  assert.equal(s.confirm?.name, 'r/fin');
   s.confirm = null;
   tui.handleKey(s, 'd', rowsOf(s).filter((x) => x.id !== 't:r/fin'), tasks);
   assert.equal(s.confirm, null);
   press(s, 'd', 'y', 'x'); assert.equal(s.confirm, null, '두 번째 확인에서 y 가 아니면 취소');
+  // Story 행: 그린 뒤 하위 Task 구성이 바뀌었으면 확인을 띄우지 않는다
+  s = tui.initState({ mode: 'table' });
+  select(s, (x) => x.kind === 'story' && x.story.name === '묶음'); tui.render(tasks, s, opts);
+  tui.handleKey(s, 'd', tui.buildRows(tasks.filter((x) => x.key !== 'r/run'), s), tasks);
+  assert.equal(s.confirm, null);
+  tui.handleKey(s, 'd', rowsOf(s), tasks);
+  assert.equal(s.confirm?.name, '묶음', '구성이 같으면 확인을 띄운다');
+  // 80열·긴 key: 이름을 줄여도 질문과 (y/N) 은 남는다
+  {
+    const longStore = path.join(temporary, 'remove-tui-long');
+    const longKey = 'repo-with-a-very-long-name/' + '긴작업이름'.repeat(12);
+    ps.initPlan(path.join(longStore, longKey), { intent: 'x', story: '묶음' + '긴'.repeat(60), steps: [{ id: 'a', title: 'A' }] }, at(0));
+    const longTasks = ps.listTasks(longStore, { now: at(2) });
+    for (const kind of ['task', 'story']) {
+      const ls = tui.initState({ mode: 'table' });
+      const rowsL = () => tui.buildRows(longTasks, ls);
+      ls.cursor = rowsL().findIndex((x) => x.kind === kind);
+      tui.render(longTasks, ls, { width: 80, height: 30, color: false, now: at(2) });
+      tui.handleKey(ls, 'd', rowsL(), longTasks);
+      const lastLine = tui.render(longTasks, ls, { width: 80, height: 30, color: false, now: at(2) }).at(-1);
+      assert.match(lastLine, /기록을 지울까요\? \(y\/N\)/, kind); assert.ok(tui.cellWidth(lastLine) <= 80, lastLine);
+      assert.match(lastLine, /…/);
+    }
+  }
   // Step 행은 무시, 간트에서는 선택 행의 Task
   s = tui.initState({ mode: 'table' });
   s.open.add('g:묶음'); s.open.add('t:r/fin'); s.seen.add('g:묶음'); s.seen.add('r/fin');

@@ -567,7 +567,8 @@ export function removeTasks(store = storeRoot(), keys = [], { force = false, for
   for (const key of keys) {
     try {
       const parts = typeof key === 'string' ? key.split('/') : [];
-      const t = parts.length === 2 && parts.every(isRecordName) ? taskSummary(store, parts[0], parts[1], { nativePr: false, memo: false }) : null;
+      const dir = parts.length === 2 && parts.every(isRecordName) ? exactRecordDir(store, parts[0], parts[1]) : null;
+      const t = dir ? taskSummary(store, parts[0], parts[1], { nativePr: false, memo: false }) : null;
       if (!t) { refused.push({ key, reason: 'not_found' }); continue; }
       if (t.lifecycle === '진행' && !force && !forceKeys.includes(key)) { refused.push({ key, reason: 'in_progress' }); continue; }
       deleteRecord(t.dir, store);
@@ -592,11 +593,20 @@ async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pull
 // ---- 목록 ----
 // 기록 디렉터리 목록(저장소/worktree). . 으로 시작하는 이름(잠금 파일 등)은 기록이 아니다
 const isRecordName = (name) => !!name && !name.startsWith('.');
+const missing = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+// key 의 두 구성 요소를 실제 디렉터리 엔트리 이름과 문자열로 정확히 비교해 찾는다(대소문자를 구분하지 않는 볼륨에서 철자가 다른 key 를 같은 기록으로 보지 않음).
+// 없으면(ENOENT·ENOTDIR) null, 그 밖의 오류(권한 등)는 던진다
+function exactRecordDir(store, repoName, wtName) {
+  const has = (parent, name) => { try { return fs.readdirSync(parent, { withFileTypes: true }).some((e) => e.name === name && e.isDirectory()); } catch (error) { if (missing(error)) return false; throw error; } };
+  return has(store, repoName) && has(path.join(store, repoName), wtName) ? path.join(store, repoName, wtName) : null;
+}
 function recordEntries(store) {
   const visible = (d) => d.isDirectory() && isRecordName(d.name);
   let repos = [];
   try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return []; }
-  return repos.flatMap((repo) => fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
+  // 저장소 디렉터리를 읽는 사이 다른 프로세스가 지웠으면(ENOENT) 그 항목만 건너뛴다
+  const children = (repo) => { try { return fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible); } catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
+  return repos.flatMap((repo) => children(repo).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
 }
 // 모든 Task 의 요약. PR 은 캐시만 읽는다(gh 를 기다리지 않음). 결과를 기다려 출력하는 CLI 는 listTasksAsync 를 쓴다
 export function listTasks(store = storeRoot(), options = {}) {
@@ -610,7 +620,7 @@ export function listTasks(store = storeRoot(), options = {}) {
 // 기록 하나의 요약(list 와 같은 lifecycle 계산). 기록 디렉터리가 아니거나(심볼릭 링크 포함) Plan 이 없으면 null
 function taskSummary(store, repoName, wtName, options = {}) {
   const dir = path.join(store, repoName, wtName);
-  try { if (!fs.lstatSync(path.join(store, repoName)).isDirectory() || !fs.lstatSync(dir).isDirectory()) return null; } catch { return null; }
+  try { if (!fs.lstatSync(path.join(store, repoName)).isDirectory() || !fs.lstatSync(dir).isDirectory()) return null; } catch (error) { if (missing(error)) return null; throw error; }
   const info = analyze(dir, { store, ...options });
   if (!info) return null;
   const meta = readJson(path.join(dir, 'meta.json')) || {};
