@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { deriveImported, nativePullRequest, pullRequestRef, prTargetOf, refreshPullRequests } from './plan-status-import.mjs';
 
@@ -541,29 +542,37 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
   return pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest });
 }
-// 기록 디렉터리 삭제(prune·remove 공용). 중앙 저장소 밖이면 지우지 않고, 부모(저장소 이름) 디렉터리가 비면 함께 지운다
+// 기록 디렉터리 삭제(prune·remove 공용). 중앙 저장소 밖이면 지우지 않는다.
+// 같은 저장소 안의 숨김 이름(.removing-<무작위>)으로 rename 한 뒤 지운다: rename 이 실패하면(예외) 기록이 그대로 남아 다시 시도할 수 있고,
+// rename 뒤에는 기록이 이미 목록에서 빠졌으므로 정리 실패(숨김 잔여물)는 오류로 보지 않는다. 잔여물은 다음 삭제 때 같은 저장소 디렉터리에서 정리한다.
+// 부모(저장소 이름) 디렉터리가 비면 함께 지운다
+const REMOVING_PREFIX = '.removing-';
 function deleteRecord(dir, store) {
   if (!isInsideStore(dir, store)) fail(dir + ' 이(가) 중앙 저장소 밖이라 지우지 않았습니다');
-  fs.rmSync(dir, { recursive: true, force: true });
   const parent = path.dirname(dir);
+  const hidden = path.join(parent, REMOVING_PREFIX + crypto.randomBytes(6).toString('hex'));
+  fs.renameSync(dir, hidden);
+  try { fs.rmSync(hidden, { recursive: true, force: true }); } catch { /* 숨김 잔여물: 다음 삭제 때 정리 */ }
+  try { for (const e of fs.readdirSync(parent)) if (e.startsWith(REMOVING_PREFIX)) fs.rmSync(path.join(parent, e), { recursive: true, force: true }); } catch { /* 정리 실패는 무시 */ }
   try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch { /* 이미 없음 */ }
 }
 // 사용자가 고른 Task 기록 삭제. key 는 list 의 key(<저장소>/<worktree 이름>)와 정확히 일치해야 한다(경로 탈출·. 시작 이름은 not_found).
 // 진행 중 Task 는 force 가 없으면 지우지 않는다(in_progress). 삭제 중 예외는 error. PR 은 캐시만 읽는다(gh 를 기다리지 않음).
 // remove 가 거부한 사유의 표시 문구(CLI·TUI 공용)
 export const REMOVE_REASON_LABEL = { not_found: '기록 없음', in_progress: '진행 중', error: '삭제 실패' };
-export function removeTasks(store = storeRoot(), keys = [], { force = false } = {}) {
-  const byKey = new Map(listTasks(store, { nativePr: false }).map((t) => [t.key, t]));
+// 요청한 key 의 기록만 찾아(저장소 전체를 분석하지 않음) 추정 메모 없이 삭제 직전 상태를 다시 읽는다. 분석·삭제 중 예외는 그 key 의 거부(error)로 기록하고 계속한다(앞서 지운 결과를 잃지 않음).
+// force: 진행 중이어도 모두 지운다. forceKeys: 이 key 만 진행 중이어도 지운다(TUI 가 확인받은 집합. 확인 뒤 새로 진행이 된 Task 는 in_progress 로 거부)
+export function removeTasks(store = storeRoot(), keys = [], { force = false, forceKeys = [] } = {}) {
   const removed = []; const refused = [];
   for (const key of keys) {
-    const parts = typeof key === 'string' ? key.split('/') : [];
-    const t = parts.length === 2 && parts.every((p) => p && !p.startsWith('.')) ? byKey.get(key) : null;
-    if (!t) { refused.push({ key, reason: 'not_found' }); continue; }
-    if (t.lifecycle === '진행' && !force) { refused.push({ key, reason: 'in_progress' }); continue; }
-    // 삭제 중 예외는 그 key 의 거부(error)로 기록하고 계속한다(앞서 지운 결과를 잃지 않음)
-    try { deleteRecord(t.dir, store); } catch { refused.push({ key, reason: 'error' }); continue; }
-    byKey.delete(key);
-    removed.push({ key, lifecycle: t.lifecycle });
+    try {
+      const parts = typeof key === 'string' ? key.split('/') : [];
+      const t = parts.length === 2 && parts.every(isRecordName) ? taskSummary(store, parts[0], parts[1], { nativePr: false, memo: false }) : null;
+      if (!t) { refused.push({ key, reason: 'not_found' }); continue; }
+      if (t.lifecycle === '진행' && !force && !forceKeys.includes(key)) { refused.push({ key, reason: 'in_progress' }); continue; }
+      deleteRecord(t.dir, store);
+      removed.push({ key, lifecycle: t.lifecycle });
+    } catch { refused.push({ key, reason: 'error' }); }
   }
   return { removed, refused };
 }
@@ -582,8 +591,9 @@ async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pull
 
 // ---- 목록 ----
 // 기록 디렉터리 목록(저장소/worktree). . 으로 시작하는 이름(잠금 파일 등)은 기록이 아니다
+const isRecordName = (name) => !!name && !name.startsWith('.');
 function recordEntries(store) {
-  const visible = (d) => d.isDirectory() && !d.name.startsWith('.');
+  const visible = (d) => d.isDirectory() && isRecordName(d.name);
   let repos = [];
   try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return []; }
   return repos.flatMap((repo) => fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
@@ -591,15 +601,22 @@ function recordEntries(store) {
 // 모든 Task 의 요약. PR 은 캐시만 읽는다(gh 를 기다리지 않음). 결과를 기다려 출력하는 CLI 는 listTasksAsync 를 쓴다
 export function listTasks(store = storeRoot(), options = {}) {
   const out = [];
-  for (const { repo, wt, dir } of recordEntries(store)) {
-    const info = analyze(dir, { store, ...options });
-    if (!info) continue;
-    const meta = readJson(path.join(dir, 'meta.json')) || {};
-    const alive = typeof info.alive === 'boolean' ? info.alive : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
-    const complete = info.progress.done === info.progress.total;
-    out.push({ key: repo.name + '/' + wt.name, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info });
+  for (const { repo, wt } of recordEntries(store)) {
+    const t = taskSummary(store, repo.name, wt.name, options);
+    if (t) out.push(t);
   }
   return out;
+}
+// 기록 하나의 요약(list 와 같은 lifecycle 계산). 기록 디렉터리가 아니거나(심볼릭 링크 포함) Plan 이 없으면 null
+function taskSummary(store, repoName, wtName, options = {}) {
+  const dir = path.join(store, repoName, wtName);
+  try { if (!fs.lstatSync(path.join(store, repoName)).isDirectory() || !fs.lstatSync(dir).isDirectory()) return null; } catch { return null; }
+  const info = analyze(dir, { store, ...options });
+  if (!info) return null;
+  const meta = readJson(path.join(dir, 'meta.json')) || {};
+  const alive = typeof info.alive === 'boolean' ? info.alive : meta.worktree_path ? fs.existsSync(meta.worktree_path) : true;
+  const complete = info.progress.done === info.progress.total;
+  return { key: repoName + '/' + wtName, dir, alive, lifecycle: complete ? '종료' : alive ? '진행' : '중단', ...info };
 }
 // refreshPullRequests 옵션. now 를 주입했으면 경과 시간도 주입 시계 기준(0)으로 재서 기록 시각이 now 에 고정된다(테스트의 가짜 시계)
 function refreshOptions(store, now, pullRequest) {

@@ -10,7 +10,7 @@
 - worktree 를 지워도 파일은 남는다. `list` 는 worktree 가 없고 Step 이 남아 있으면 `중단`, 모두 끝났으면 `종료` 로 표시한다.
 - 메인 체크아웃에는 연결하지 않는다. `link` 는 메인 체크아웃(또는 git worktree 가 아닌 곳)이거나 `tmp` 가 심볼릭 링크면 거부한다. 다른 명령은 `--dir` 없이 `tmp/plan-status` 가 없거나 중앙 저장소 밖을 가리키면 아무것도 쓰지 않고 멈춘다.
 - 기록은 자동으로 지우지 않는다. `prune` 이 `종료` Task 중 마지막 활동이 `--days`(기본 30)일보다 오래된 것을 보여주고, `--yes` 일 때만 지운다. `--include-stopped` 는 `중단` Task 도 대상에 넣는다.
-- 사용자가 고른 기록은 `remove`(TUI 에서는 `d`)로 지운다. 종료 판정은 바꾸지 않는다. key 는 `list --json` 의 `key`(`<저장소>/<worktree 이름>`)와 정확히 일치해야 하고(`..`·절대경로·슬래시 개수 다름·`.` 으로 시작하는 이름은 `not_found`), `진행` Task 는 `--force` 가 없으면 `in_progress` 로 거부한다. 삭제 중 예외가 나면 그 key 만 `error` 로 거부하고 나머지를 계속 처리한다. 지우는 방식은 `prune` 과 같다(기록 디렉터리 삭제, 비게 된 저장소 디렉터리 정리). `--json` 출력은 `{"removed":[{"key","lifecycle"}],"refused":[{"key","reason"}]}`(reason: `not_found`·`in_progress`·`error`)이고 거부가 하나라도 있으면 종료 코드 1, key 가 없으면 사용법 오류(1)다. PR 은 캐시만 읽고 `gh` 를 기다리지 않는다.
+- 사용자가 고른 기록은 `remove`(TUI 에서는 `d`)로 지운다. 종료 판정은 바꾸지 않는다. key 는 `list --json` 의 `key`(`<저장소>/<worktree 이름>`)와 정확히 일치해야 하고(`..`·절대경로·슬래시 개수 다름·`.` 으로 시작하는 이름은 `not_found`), `진행` Task 는 `--force` 가 없으면 `in_progress` 로 거부한다. 요청한 key 의 기록만 찾아(저장소 전체를 분석하지 않음) 추정 메모 없이 삭제 직전 상태를 다시 읽으므로, 손상된 다른 기록이 있어도 정상 key 는 지워진다. 분석·삭제 중 예외는 그 key 만 `error` 로 거부하고 나머지를 계속 처리한다. 지우는 방식은 `prune` 과 같다: 기록 디렉터리를 같은 저장소 안 숨김 이름(`.removing-<무작위>`)으로 rename 한 뒤 지운다(rename 이 실패하면 기록이 그대로 남아 같은 key 로 다시 시도할 수 있고, rename 뒤 정리 실패는 기록이 이미 목록에서 빠졌으므로 삭제로 본다. 숨김 잔여물은 다음 삭제 때 정리). 비게 된 저장소 디렉터리도 정리한다. 값을 받는 옵션(`--store`·`--dir`·`--days`·`--file` 등, `--note`·`--reason` 제외)에 값이 없거나 다음 토큰이 `--` 로 시작하면 저장소를 열기 전에 사용법 오류(1)다. `--` 단독 토큰 뒤는 모두 위치 인자다(`remove --json -- --repo/task`). 프로세스 간 잠금은 없어, 다른 프로세스가 삭제 직전에 바꾼 상태까지는 보장하지 않는다. `--json` 출력은 `{"removed":[{"key","lifecycle"}],"refused":[{"key","reason"}]}`(reason: `not_found`·`in_progress`·`error`)이고 거부가 하나라도 있으면 종료 코드 1, key 가 없으면 사용법 오류(1)다. PR 은 캐시만 읽고 `gh` 를 기다리지 않는다.
 
 | 파일 | 내용 | 스키마 |
 |---|---|---|
@@ -55,7 +55,7 @@ plan-status touch                                 # 활동 시각 갱신(Hook �
 plan-status                                       # 인자 없이 = TUI (tui [--once] 와 같음)
 plan-status show [--json] | list [--json] | tui [--once]
 plan-status prune [--days 30] [--include-stopped] [--yes]  # 끝난 Task 기록 정리(--yes 없으면 목록만)
-plan-status remove [--force] [--json] [--store 경로] <key>...  # 고른 Task 기록 삭제(key 는 list --json 의 key)
+plan-status remove [--force] [--json] [--store 경로] [--] <key>...  # 고른 Task 기록 삭제(key 는 list --json 의 key)
 ```
 
 기본 대상은 현재 디렉터리의 `tmp/plan-status` 이고 `--dir` 로 바꾼다. 에이전트는 JSON 을 직접 고치지 않고 이 명령만 쓴다(스키마 검증·허용된 전이·원자적 쓰기).
@@ -112,7 +112,7 @@ plan-status remove [--force] [--json] [--store 경로] <key>...  # 고른 Task �
 
 ### 기록 삭제
 
-간트·표 화면에서 `d` 를 누르면 하단에 `<이름> 기록을 지울까요? (y/N)` 이 나오고 `y` 일 때만 지운다(그 외 키는 취소, 확인 중에는 `q` 도 종료가 아니라 취소). 표 화면은 Task 행(Story 행이면 `Story <이름>의 Task N개 기록을 지울까요? (y/N)`)에서 쓰고 Step 행에서는 무시한다. 간트 화면은 Step 행만 있어 선택한 행의 Task 를 지운다. 대상에 `진행` Task 가 있으면 첫 `y` 뒤에 `진행 중인 Task M개가 포함됩니다. 정말 지울까요? (y/N)` 을 한 번 더 묻고 두 번째 `y` 에서 `--force` 로 지운다. 삭제가 실패하면 하단에 한 줄로 알리고 TUI 는 계속된다.
+간트·표 화면에서 `d` 를 누르면 하단에 `<이름> 기록을 지울까요? (y/N)` 이 나오고 `y` 일 때만 지운다(그 외 키는 취소, 확인 중에는 `q` 도 종료가 아니라 취소). 표 화면은 Task 행(Story 행이면 `Story <이름>의 Task N개 기록을 지울까요? (y/N)`)에서 쓰고 Step 행에서는 무시한다. 간트 화면은 Step 행만 있어 선택한 행의 Task 를 지운다. Task 확인 문구에는 전체 key(`<저장소>/<worktree 이름>`)를 보인다. 대상은 마지막으로 그린 화면의 선택 행 식별자로 정한다(그린 뒤 목록 순서가 바뀌어도 다른 행을 지우지 않고, 그 행이 사라졌으면 확인을 띄우지 않는다). 대상에 `진행` Task 가 있으면 첫 `y` 뒤에 `진행 중인 Task M개가 포함됩니다. 정말 지울까요? (y/N)` 을 한 번 더 묻는다. 이때 진행 중인 Task 의 key 집합을 고정하고, 두 번째 `y` 에서 그 Task 만 강제로 지운다(확인하는 사이 새로 진행이 된 Task 는 `in_progress` 로 거부). 한 번에 들어온 입력(붙여 넣기 등)에서 확인 단계에 들어가거나 다음 단계로 넘어가면 그 입력의 남은 키는 버리고, 확인 중의 `r` 은 취소다. 삭제가 실패하면 하단에 한 줄로 알리고 TUI 는 계속된다.
 
 ### 표 화면
 

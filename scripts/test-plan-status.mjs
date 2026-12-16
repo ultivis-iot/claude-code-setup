@@ -719,8 +719,9 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
       const res = ps.removeTasks(store, ['e1/a', 'e2/b', 'e3/c'], { force: true });
       assert.deepEqual(res.removed.map((x) => x.key), ['e1/a', 'e3/c']);
       assert.deepEqual(res.refused, [{ key: 'e2/b', reason: 'error' }]);
+      assert.ok(ps.listTasks(store).some((x) => x.key === 'e2/b'), 'rename 이 실패하면 기록이 그대로 남는다');
     } finally { chmodSync(path.join(store, 'e2'), 0o755); }
-    ps.removeTasks(store, ['e2/b'], { force: true });
+    assert.deepEqual(ps.removeTasks(store, ['e2/b'], { force: true }).removed.map((x) => x.key), ['e2/b'], '같은 key 로 다시 시도할 수 있다');
     ps.initPlan(path.join(store, 'e4/d'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
     chmodSync(path.join(store, 'e4'), 0o555);
     try {
@@ -731,6 +732,46 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   }
   out = run();
   assert.equal(out.status, 1); assert.match(out.stderr, /사용법: remove/);
+  // 값 옵션에 값이 없으면 저장소를 열기 전에 사용법 오류
+  ps.initPlan(path.join(store, 'p/keep'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  for (const args of [['remove', '--force', '--store'], ['remove', '--store', '--json', 'p/keep'], ['remove', '--store', '', 'p/keep'], ['list', '--store']]) {
+    out = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env });
+    assert.equal(out.status, 1, args.join(' ')); assert.match(out.stderr, /--store 에 값이 필요합니다/);
+  }
+  assert.ok(existsSync(path.join(store, 'p/keep')), '값 없는 --store 로 기본 저장소를 지우지 않는다');
+  out = spawnSync(process.execPath, [cli, 'list', '--days'], { encoding: 'utf8', env }); assert.equal(out.status, 1); assert.match(out.stderr, /--days 에 값이 필요/);
+  // -- 뒤는 모두 위치 인자(key 가 --로 시작해도 지울 수 있다)
+  ps.initPlan(path.join(store, '--repo/task'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  out = run('--json', '--force', '--', '--repo/task');
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { removed: [{ key: '--repo/task', lifecycle: '진행' }], refused: [] });
+  // 요청한 key 의 기록만 분석한다: 손상된 다른 기록이 있어도 정상 key 는 지워진다
+  for (const k of ['q/good', 'q/bad']) ps.initPlan(path.join(store, k), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  writeFileSync(path.join(store, 'q/bad/meta.json'), '{깨진 JSON');
+  const mixed = ps.removeTasks(store, ['q/bad', 'q/good'], { force: true });
+  assert.ok(mixed.removed.some((x) => x.key === 'q/good'), '정상 key 는 지워진다');
+  assert.equal(existsSync(path.join(store, 'q/good')), false);
+  assert.ok(mixed.refused.every((x) => x.key === 'q/bad'));
+  rmSync(path.join(store, 'q'), { recursive: true, force: true });
+  // 확인받은 집합(forceKeys)만 진행 중이어도 지운다. 그 뒤 새로 진행이 된 Task 는 거부한다
+  for (const k of ['f/old', 'f/new']) ps.initPlan(path.join(store, k), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+  const scoped = ps.removeTasks(store, ['f/old', 'f/new'], { forceKeys: ['f/old'] });
+  assert.deepEqual(scoped.removed.map((x) => x.key), ['f/old']);
+  assert.deepEqual(scoped.refused, [{ key: 'f/new', reason: 'in_progress' }]);
+  ps.removeTasks(store, ['f/new'], { force: true });
+  // 삭제는 숨김 이름으로 rename 한 뒤 지운다: rename 뒤 정리에 실패해도 기록은 이미 목록에서 빠졌으므로 removed 이고, 잔여물은 다음 삭제 때 정리한다
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    for (const k of ['g/stuck', 'g/other']) ps.initPlan(path.join(store, k), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+    const locked = path.join(store, 'g/stuck/locked'); mkdirSync(locked); writeFileSync(path.join(locked, 'f'), 'x'); chmodSync(locked, 0o555);
+    try {
+      const res = ps.removeTasks(store, ['g/stuck'], { force: true });
+      assert.deepEqual(res.removed.map((x) => x.key), ['g/stuck']); assert.deepEqual(res.refused, []);
+      assert.equal(ps.listTasks(store).some((x) => x.key === 'g/stuck'), false);
+      assert.ok(readdirSync(path.join(store, 'g')).some((n) => n.startsWith('.removing-')), '정리하지 못한 숨김 잔여물');
+    } finally { for (const n of readdirSync(path.join(store, 'g'))) if (n.startsWith('.removing-')) chmodSync(path.join(store, 'g', n, 'locked'), 0o755); }
+    ps.removeTasks(store, ['g/other'], { force: true });
+    assert.equal(existsSync(path.join(store, 'g')), false, '다음 삭제가 잔여물을 정리하고 빈 저장소 디렉터리를 지운다');
+  }
 }
 
 // TUI 기록 삭제: d → 확인 줄 → y 만 삭제, 그 외는 취소, 진행 중이 있으면 y 를 두 번
@@ -753,10 +794,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   let s = tui.initState({ mode: 'table' });
   select(s, (r) => r.kind === 'task' && r.task.key === 'r/fin');
   assert.deepEqual(press(s, 'd')[0], { quit: false });
-  assert.equal(last(s), 'fin 기록을 지울까요? (y/N)');
+  assert.equal(last(s), 'r/fin 기록을 지울까요? (y/N)');
   assert.deepEqual(press(s, 'n')[0], { quit: false }); assert.equal(s.confirm, null);
   press(s, 'd'); assert.equal(press(s, 'q')[0].quit, false, '확인 중 q 는 종료가 아니라 취소다'); assert.equal(s.confirm, null);
-  press(s, 'd'); assert.deepEqual(press(s, 'y')[0], { quit: false, remove: { keys: ['r/fin'], force: false } });
+  press(s, 'd'); assert.deepEqual(press(s, 'y')[0], { quit: false, remove: { keys: ['r/fin'], forceKeys: [] } });
   assert.equal(tui.handleKey(tui.initState(), '\x03', [], []).quit, true);
   // 표: Story 행(진행 중 Task 포함 → 두 번 확인, 두 번째 y 에서 force)
   s = tui.initState({ mode: 'table' });
@@ -767,7 +808,15 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(r.remove, undefined);
   assert.equal(last(s), '진행 중인 Task 1개가 포함됩니다. 정말 지울까요? (y/N)');
   r = press(s, 'y')[0];
-  assert.deepEqual(r.remove, { keys: ['r/fin', 'r/run'], force: true });
+  assert.deepEqual(r.remove, { keys: ['r/fin', 'r/run'], forceKeys: ['r/run'] });
+  // 대상은 마지막으로 그린 화면의 선택 행으로 정한다: 그린 뒤 순서가 바뀌어도 다른 행을 지우지 않고, 행이 사라졌으면 확인을 띄우지 않는다
+  s = tui.initState({ mode: 'table' });
+  select(s, (x) => x.kind === 'task' && x.task.key === 'r/fin'); tui.render(tasks, s, opts);
+  tui.handleKey(s, 'd', rowsOf(s).reverse(), tasks);
+  assert.equal(s.confirm?.label, 'r/fin');
+  s.confirm = null;
+  tui.handleKey(s, 'd', rowsOf(s).filter((x) => x.id !== 't:r/fin'), tasks);
+  assert.equal(s.confirm, null);
   press(s, 'd', 'y', 'x'); assert.equal(s.confirm, null, '두 번째 확인에서 y 가 아니면 취소');
   // Step 행은 무시, 간트에서는 선택 행의 Task
   s = tui.initState({ mode: 'table' });
@@ -775,7 +824,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   select(s, (r) => r.kind === 'step'); press(s, 'd'); assert.equal(s.confirm, null);
   s = tui.initState({ mode: 'gantt' });
   select(s, (r) => r.task.key === 'r/solo'); press(s, 'd');
-  assert.equal(last(s), 'solo 기록을 지울까요? (y/N)');
+  assert.equal(last(s), 'r/solo 기록을 지울까요? (y/N)');
   // runTui: 주입된 삭제 함수 호출, 확인 대기는 1초 갱신에 지워지지 않고, 실패는 하단에 알리며 계속한다
   const handlers = {}; const frames = [];
   const ttyIn = { isTTY: true, setRawMode() {}, resume() {}, pause() {}, setEncoding() {}, on: (e, f) => { handlers[e] = f; }, removeListener() {} };
@@ -790,10 +839,20 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     handlers.data('y');
     assert.equal(calls.length, 0); assert.match(frames.at(-1), /진행 중인 Task 1개가 포함됩니다/);
     handlers.data('y');
-    assert.equal(calls.length, 1); assert.deepEqual(calls[0], [['r/run'], { force: true }]);
+    assert.equal(calls.length, 1); assert.deepEqual(calls[0], [['r/run'], { forceKeys: ['r/run'] }]);
     assert.match(frames.at(-1), /삭제 실패: 디스크 오류/);
     handlers.data('j');
     assert.doesNotMatch(frames.at(-1), /삭제 실패/, '다음 키에서 알림이 사라진다');
+    // 한 입력에 'dyy' 처럼 여러 키가 와도 확인 단계에 들어가면 남은 키를 버린다
+    handlers.data('dyy');
+    assert.equal(calls.length, 1); assert.match(frames.at(-1), /기록을 지울까요\? \(y\/N\)/);
+    handlers.data('n');
+    handlers.data('k'); handlers.data('d'); handlers.data('yy');
+    assert.equal(calls.length, 1, '다음 확인 단계로 넘어가면 남은 y 를 버린다'); assert.match(frames.at(-1), /진행 중인 Task 1개가 포함됩니다/);
+    handlers.data('n');
+    // 확인 대기 중의 r 은 취소다
+    handlers.data('d'); handlers.data('r'); handlers.data('y');
+    assert.equal(calls.length, 1, 'd, r, y 는 삭제하지 않는다');
   } finally { handlers.data('\x03'); }
 }
 

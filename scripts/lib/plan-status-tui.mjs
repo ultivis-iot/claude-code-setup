@@ -133,27 +133,31 @@ function startRemove(state, row, mode) {
   if (mode === 'table' && row?.kind === 'step') return;
   const list = row?.kind === 'story' ? row.story.tasks : row?.task ? [row.task] : [];
   if (!list.length) return;
-  const running = list.filter((t) => t.lifecycle === '진행').length;
-  const label = row.kind === 'story' ? 'Story ' + row.story.name + '의 Task ' + list.length + '개' : taskLabel(row.task).name;
-  state.confirm = { keys: list.map((t) => t.key), running, stage: 'first', label };
+  const label = row.kind === 'story' ? 'Story ' + row.story.name + '의 Task ' + list.length + '개' : row.task.key;
+  state.confirm = { keys: list.map((t) => t.key), stage: 'first', label };
 }
 // 확인 대기 중의 키. y 만 진행하고 나머지(q 포함)는 취소한다. 진행 중인 Task 가 있으면 첫 y 뒤에 한 번 더 묻는다.
-// 실제 삭제는 하지 않고 { remove: { keys, force } } 로 알린다(runTui 가 주입된 삭제 함수로 처리)
-function confirmKey(state, key) {
+// 두 번째 확인을 띄울 때 진행 중인 Task 의 key 집합(forceKeys)을 고정하고, 마지막 y 에서는 그 집합만 force 로 지운다(확인하는 사이 새로 진행이 된 Task 는 거부됨).
+// 실제 삭제는 하지 않고 { remove: { keys, forceKeys } } 로 알린다(runTui 가 주입된 삭제 함수로 처리)
+function confirmKey(state, key, tasks) {
   const c = state.confirm; state.confirm = null;
   if (key !== 'y') return { quit: false };
-  if (c.stage === 'first' && c.running > 0) { state.confirm = { ...c, stage: 'force' }; return { quit: false }; }
-  return { quit: false, remove: { keys: c.keys, force: c.running > 0 } };
+  if (c.stage === 'first') {
+    const forceKeys = tasks.filter((t) => c.keys.includes(t.key) && t.lifecycle === '진행').map((t) => t.key);
+    if (forceKeys.length) { state.confirm = { ...c, stage: 'force', forceKeys }; return { quit: false }; }
+    return { quit: false, remove: { keys: c.keys, forceKeys: [] } };
+  }
+  return { quit: false, remove: { keys: c.keys, forceKeys: c.forceKeys } };
 }
 export function confirmText(state) {
   const c = state.confirm;
   if (!c) return state.notice || '';
-  if (c.stage === 'force') return '진행 중인 Task ' + c.running + '개가 포함됩니다. 정말 지울까요? (y/N)';
+  if (c.stage === 'force') return '진행 중인 Task ' + c.forceKeys.length + '개가 포함됩니다. 정말 지울까요? (y/N)';
   return c.label + ' 기록을 지울까요? (y/N)';
 }
 export function handleKey(state, key, rows, tasks = []) {
   if (key === '\x03') return { quit: true };
-  if (state.confirm) return confirmKey(state, key);
+  if (state.confirm) return confirmKey(state, key, tasks);
   state.notice = null;
   if (key === 'q') return { quit: true };
   if (!state.view && state.pages.length) { pageKey(state, key, tasks); return { quit: false }; }
@@ -166,7 +170,12 @@ export function handleKey(state, key, rows, tasks = []) {
     else if (key === 'pgdn') state.scroll += 10;
     return { quit: false };
   }
-  if (key === 'd') { startRemove(state, rows[state.cursor], state.mode); return { quit: false }; }
+  if (key === 'd') {
+    // 대상은 마지막으로 그린 화면의 선택 행 식별자로 정한다(그린 뒤 목록 순서가 바뀌어도 다른 행을 지우지 않음). 그 행이 사라졌으면 확인을 띄우지 않는다
+    const row = state.drawn && state.drawn.cursor === state.cursor ? rows.find((r) => r.id === state.drawn.id) : rows[state.cursor];
+    startRemove(state, row, state.mode);
+    return { quit: false };
+  }
   if (key === 't') { state.mode = state.mode === 'gantt' ? 'table' : 'gantt'; state.cursor = 0; state.top = 0; return { quit: false }; }
   if (state.mode === 'gantt') {
     if (key === '+' || key === '=') state.scale = Math.max(0, (state.scale ?? state.autoScale ?? 1) - 1);
@@ -546,6 +555,7 @@ function renderPage(tasks, state, { width, height, color }) {
 // ---- 렌더링 ----
 export function render(tasks, state, opts = {}) {
   const out = renderScreen(tasks, state, opts);
+  state.drawn = state.view || state.pages.length ? null : { cursor: state.cursor, id: buildRows(tasks, state)[state.cursor]?.id };
   // 삭제 확인·결과는 목록 화면의 맨 아래 줄에 보인다
   const text = confirmText(state);
   if (text && out && !state.view && !state.pages.length) out[out.length - 1] = line([[' ' + text, state.confirm ? 'yellow' : 'red']], opts.width ?? 80, { color: opts.color ?? true });
@@ -641,13 +651,16 @@ export async function runTui({ once = false, stdin = process.stdin, stdout = pro
   const onData = guard((chunk) => {
     let tasks = tasksNow();
     for (const key of parseKeys(chunk)) {
-      if (key === 'r') continue;
+      if (key === 'r' && !state.confirm) continue;
+      const before = state.confirm;
       const result = handleKey(state, key, buildRows(tasks, state), tasks);
       if (result.quit) { finish(); return; }
+      // 확인 단계에 들어가거나 다음 단계로 넘어가면 이 입력의 남은 키는 버리고 바로 그린다(붙여 넣은 'dyy' 가 확인 없이 지우지 않게)
+      if (state.confirm && state.confirm !== before) break;
       if (result.remove) {
         // 삭제 실패는 하단에 한 줄로 알리고 TUI 는 계속한다
         try {
-          const r = remove(result.remove.keys, { force: result.remove.force });
+          const r = remove(result.remove.keys, { forceKeys: result.remove.forceKeys });
           if (r?.refused?.length) state.notice = '삭제하지 못함: ' + r.refused.map((x) => x.key + '(' + (ps.REMOVE_REASON_LABEL[x.reason] || x.reason) + ')').join(', ');
         } catch (error) { state.notice = '삭제 실패: ' + (error?.message || error); }
         tasks = tasksNow();

@@ -37,14 +37,22 @@ const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트
 공통: --store 경로(중앙 저장소 재정의, 또는 PLAN_STATUS_STORE)
 `;
 
+// 값을 받는 옵션: 값이 없거나 다음 토큰이 -- 로 시작하면 사용법 오류(--store 값이 빠진 채 기본 저장소를 여는 일을 막는다). 메모·사유(--note·--reason)는 자유 문장이라 제외.
+// '--' 단독 토큰 뒤는 모두 위치 인자다(key 가 --로 시작해도 넘길 수 있음)
+const FREE_TEXT = ['note', 'reason'];
 function parse(argv) {
   const positional = []; const options = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') { positional.push(...argv.slice(i + 1)); break; }
     if (a.startsWith('--')) {
       const key = a.slice(2);
       if (['json', 'approve', 'help', 'once', 'yes', 'include-stopped', 'force'].includes(key)) options[key] = true;
-      else options[key] = argv[++i];
+      else {
+        const value = argv[++i];
+        if (!FREE_TEXT.includes(key) && (value === undefined || value === '' || value.startsWith('--'))) throw new ps.PlanStatusError('--' + key + ' 에 값이 필요합니다');
+        options[key] = value;
+      }
     } else positional.push(a);
   }
   return { positional, options };
@@ -94,7 +102,9 @@ function resolveDir(options, { readOnly = false } = {}) {
 
 // PR 을 보여 주는 명령(list·show·tui --once·import·prune)은 비동기 조회를 기다려야 해서 main 은 Promise(종료 코드)를 돌려준다
 export async function main(argv, io = { out: (s) => console.log(s), err: (s) => console.error(s) }) {
-  const { positional, options } = parse(argv);
+  let parsed;
+  try { parsed = parse(argv); } catch (error) { if (error instanceof ps.PlanStatusError) { io.err('오류: ' + error.message); return 1; } throw error; }
+  const { positional, options } = parsed;
   if (options.store) process.env.PLAN_STATUS_STORE = options.store;
   const [command, sub, third] = positional;
   if (options.help || command === 'help') { io.out(HELP); return 0; }
@@ -173,7 +183,7 @@ export async function main(argv, io = { out: (s) => console.log(s), err: (s) => 
       }
       case 'remove': {
         const keys = positional.slice(1);
-        if (!keys.length) throw new ps.PlanStatusError('사용법: remove [--force] [--json] <key>...  (key 는 list --json 의 key)');
+        if (!keys.length) throw new ps.PlanStatusError('사용법: remove [--force] [--json] [--] <key>...  (key 는 list --json 의 key)');
         const r = ps.removeTasks(ps.storeRoot(), keys, { force: !!options.force });
         if (options.json) io.out(JSON.stringify(r));
         else {
