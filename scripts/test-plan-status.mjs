@@ -667,6 +667,115 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.ok(existsSync(fresh2));
 }
 
+// 기록 삭제(remove): 종료·중단은 지우고 진행 중은 --force 가 있어야 지운다. key 는 list 의 key 와 정확히 일치해야 한다
+{
+  const store = path.join(temporary, 'remove-store');
+  const one = { intent: 'x', story: '묶음', steps: [{ id: 'a', title: 'A' }] };
+  const done = path.join(store, 'r/done'); const active = path.join(store, 'r/active'); const stopped = path.join(store, 'r/stopped'); const other = path.join(store, 'r2/solo');
+  for (const p of [done, active, stopped, other]) ps.initPlan(p, one, at(0));
+  ps.transition(done, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) }); ps.transition(done, { stepId: 'a', to: 'DONE', now: at(1) });
+  ps.transition(active, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) });
+  writeFileSync(path.join(stopped, 'meta.json'), JSON.stringify({ schema_version: 1, worktree_path: path.join(temporary, 'no-such-worktree') }));
+  const lifecycleOf = (key) => ps.listTasks(store).find((t) => t.key === key)?.lifecycle;
+  assert.equal(lifecycleOf('r/stopped'), '중단');
+  const env = { ...process.env, PLAN_STATUS_STORE: store };
+  const run = (...args) => spawnSync(process.execPath, [cli, 'remove', ...args], { encoding: 'utf8', env });
+  assert.match(spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8' }).stdout, /remove \[--force\] .*<key>\.\.\./);
+  // 라이브러리: 진행 중은 거부, 경로 탈출·형식 오류는 not_found, 바깥 디렉터리는 건드리지 않는다
+  const outside = path.join(temporary, 'remove-outside'); mkdirSync(outside);
+  const bad = ['../remove-outside', '/etc', 'r', 'r/done/x', 'r//done', '.hidden/x', 'r/.lock', 'r/nope', ''];
+  const refusedAll = ps.removeTasks(store, bad);
+  assert.deepEqual(refusedAll.removed, []);
+  assert.deepEqual(refusedAll.refused.map((x) => x.reason), bad.map(() => 'not_found'));
+  assert.ok(existsSync(outside) && existsSync(done));
+  const first = ps.removeTasks(store, ['r/done', 'r/active', 'r/stopped']);
+  assert.deepEqual(first.removed, [{ key: 'r/done', lifecycle: '종료' }, { key: 'r/stopped', lifecycle: '중단' }]);
+  assert.deepEqual(first.refused, [{ key: 'r/active', reason: 'in_progress' }]);
+  assert.equal(existsSync(done) || existsSync(stopped), false);
+  assert.ok(existsSync(active));
+  // CLI: 텍스트·종료 코드·--json
+  let out = run('r/active', 'r/ghost');
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /건너뜀: r\/active {2}\(진행 중, --force 필요\)/);
+  assert.match(out.stdout, /건너뜀: r\/ghost {2}\(기록 없음\)/);
+  out = run('--json', '--force', 'r/active');
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { removed: [{ key: 'r/active', lifecycle: '진행' }], refused: [] });
+  assert.equal(existsSync(active), false);
+  assert.equal(existsSync(path.join(store, 'r')), false, '비게 된 저장소 디렉터리는 함께 지운다');
+  out = run('--json', 'r2/solo', '../x');
+  assert.equal(out.status, 1);
+  assert.deepEqual(JSON.parse(out.stdout), { removed: [], refused: [{ key: 'r2/solo', reason: 'in_progress' }, { key: '../x', reason: 'not_found' }] });
+  out = run('--force', 'r2/solo');
+  assert.equal(out.status, 0); assert.match(out.stdout, /^삭제: 진행 {2}r2\/solo$/m);
+  out = run();
+  assert.equal(out.status, 1); assert.match(out.stderr, /사용법: remove/);
+}
+
+// TUI 기록 삭제: d → 확인 줄 → y 만 삭제, 그 외는 취소, 진행 중이 있으면 y 를 두 번
+{
+  const tui = await import('./lib/plan-status-tui.mjs');
+  const store = path.join(temporary, 'remove-tui-store');
+  const mkTask = (key, story, finish) => {
+    const p = path.join(store, key);
+    ps.initPlan(p, { intent: 'x', story, steps: [{ id: 'a', title: 'A' }] }, at(0));
+    if (finish) { ps.transition(p, { stepId: 'a', to: 'IN_PROGRESS', now: at(0) }); ps.transition(p, { stepId: 'a', to: 'DONE', now: at(1) }); }
+  };
+  mkTask('r/fin', '묶음', true); mkTask('r/run', '묶음', false); mkTask('r/solo', '혼자', true);
+  const tasks = ps.listTasks(store, { now: at(2) });
+  const opts = { width: 150, height: 30, color: false, now: at(2) };
+  const rowsOf = (s) => tui.buildRows(tasks, s);
+  const press = (s, ...keys) => keys.map((k) => tui.handleKey(s, k, rowsOf(s), tasks));
+  const select = (s, pick) => { s.cursor = rowsOf(s).findIndex(pick); assert.ok(s.cursor >= 0); };
+  const last = (s) => tui.render(tasks, s, opts).at(-1).trim();
+  // 표: Task 행
+  let s = tui.initState({ mode: 'table' });
+  select(s, (r) => r.kind === 'task' && r.task.key === 'r/fin');
+  assert.deepEqual(press(s, 'd')[0], { quit: false });
+  assert.equal(last(s), 'fin 기록을 지울까요? (y/N)');
+  assert.deepEqual(press(s, 'n')[0], { quit: false }); assert.equal(s.confirm, null);
+  press(s, 'd'); assert.equal(press(s, 'q')[0].quit, false, '확인 중 q 는 종료가 아니라 취소다'); assert.equal(s.confirm, null);
+  press(s, 'd'); assert.deepEqual(press(s, 'y')[0], { quit: false, remove: { keys: ['r/fin'], force: false } });
+  assert.equal(tui.handleKey(tui.initState(), '\x03', [], []).quit, true);
+  // 표: Story 행(진행 중 Task 포함 → 두 번 확인, 두 번째 y 에서 force)
+  s = tui.initState({ mode: 'table' });
+  select(s, (r) => r.kind === 'story' && r.story.name === '묶음');
+  press(s, 'd');
+  assert.equal(last(s), 'Story 묶음의 Task 2개 기록을 지울까요? (y/N)');
+  let r = press(s, 'y')[0];
+  assert.equal(r.remove, undefined);
+  assert.equal(last(s), '진행 중인 Task 1개가 포함됩니다. 정말 지울까요? (y/N)');
+  r = press(s, 'y')[0];
+  assert.deepEqual(r.remove, { keys: ['r/fin', 'r/run'], force: true });
+  press(s, 'd', 'y', 'x'); assert.equal(s.confirm, null, '두 번째 확인에서 y 가 아니면 취소');
+  // Step 행은 무시, 간트에서는 선택 행의 Task
+  s = tui.initState({ mode: 'table' });
+  s.open.add('g:묶음'); s.open.add('t:r/fin'); s.seen.add('g:묶음'); s.seen.add('r/fin');
+  select(s, (r) => r.kind === 'step'); press(s, 'd'); assert.equal(s.confirm, null);
+  s = tui.initState({ mode: 'gantt' });
+  select(s, (r) => r.task.key === 'r/solo'); press(s, 'd');
+  assert.equal(last(s), 'solo 기록을 지울까요? (y/N)');
+  // runTui: 주입된 삭제 함수 호출, 확인 대기는 1초 갱신에 지워지지 않고, 실패는 하단에 알리며 계속한다
+  const handlers = {}; const frames = [];
+  const ttyIn = { isTTY: true, setRawMode() {}, resume() {}, pause() {}, setEncoding() {}, on: (e, f) => { handlers[e] = f; }, removeListener() {} };
+  const ttyOut = { isTTY: true, columns: 150, rows: 30, write: (x) => frames.push(x), on() {}, removeListener() {} };
+  const calls = [];
+  tui.runTui({ stdin: ttyIn, stdout: ttyOut, store, pullRequest: () => null, now: () => at(2), remove: (keys, o) => { calls.push([keys, o]); throw new Error('디스크 오류'); } });
+  try {
+    handlers.data('\x1b[B');
+    handlers.data('d');
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    assert.match(frames.at(-1), /기록을 지울까요\? \(y\/N\)/, '1초 갱신이 확인 상태를 지우지 않는다');
+    handlers.data('y');
+    assert.equal(calls.length, 0); assert.match(frames.at(-1), /진행 중인 Task 1개가 포함됩니다/);
+    handlers.data('y');
+    assert.equal(calls.length, 1); assert.deepEqual(calls[0], [['r/run'], { force: true }]);
+    assert.match(frames.at(-1), /삭제 실패: 디스크 오류/);
+    handlers.data('j');
+    assert.doesNotMatch(frames.at(-1), /삭제 실패/, '다음 키에서 알림이 사라진다');
+  } finally { handlers.data('\x03'); }
+}
+
 // 가져오기(import): 등록 정보(meta)만 쓰고, 진행 상태는 읽을 때마다 Plan 문서·git·PR 로 추정한다. worktree 에는 쓰지 않는다
 {
   const imp = await import('./lib/plan-status-import.mjs');

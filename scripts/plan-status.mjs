@@ -18,6 +18,7 @@ const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트
                                            진행 상태는 볼 때마다 Plan 문서·git·PR 로 추정(직접 등록한 기록은 건드리지 않음)
   prune [--days 30] [--include-stopped] [--yes]
                                            끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
+  remove [--force] [--json] <key>...       고른 Task 기록 삭제(key 는 list --json 의 key). 진행 중인 Task 는 --force 가 있어야 지움
 
 기록 (에이전트용, 기본 대상은 현재 디렉터리의 tmp/plan-status, --dir 로 지정)
   link [--worktree 경로]                   중앙 저장소를 만들고 <worktree>/tmp/plan-status 심볼릭 링크 생성
@@ -42,13 +43,14 @@ function parse(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'approve', 'help', 'once', 'yes', 'include-stopped'].includes(key)) options[key] = true;
+      if (['json', 'approve', 'help', 'once', 'yes', 'include-stopped', 'force'].includes(key)) options[key] = true;
       else options[key] = argv[++i];
     } else positional.push(a);
   }
   return { positional, options };
 }
 const readInput = (file) => { if (!file) throw new ps.PlanStatusError('--file 이 필요합니다'); try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new ps.PlanStatusError(file + ' 을(를) 읽을 수 없습니다: ' + e.message); } };
+const REMOVE_REASON = { not_found: '기록 없음', in_progress: '진행 중, --force 필요' };
 const SYMBOL = ps.STATE_SYMBOL;
 const FLAG_LABEL = ps.FLAG_LABEL;
 
@@ -169,6 +171,17 @@ export async function main(argv, io = { out: (s) => console.log(s), err: (s) => 
         for (const p of picked) io.out(ps.clean((options.yes ? '삭제: ' : '대상: ') + p.lifecycle + '  ' + p.key + '  마지막 활동 ' + (p.last_activity || '-')));
         if (!options.yes) io.out('지우려면 --yes 를 붙여 다시 실행하세요');
         return 0;
+      }
+      case 'remove': {
+        const keys = positional.slice(1);
+        if (!keys.length) throw new ps.PlanStatusError('사용법: remove [--force] [--json] <key>...  (key 는 list --json 의 key)');
+        const r = ps.removeTasks(ps.storeRoot(), keys, { force: !!options.force });
+        if (options.json) io.out(JSON.stringify(r));
+        else {
+          for (const x of r.removed) io.out(ps.clean('삭제: ' + x.lifecycle + '  ' + x.key));
+          for (const x of r.refused) io.out(ps.clean('건너뜀: ' + x.key + '  (' + REMOVE_REASON[x.reason] + ')'));
+        }
+        return r.refused.length ? 1 : 0;
       }
       case 'import': {
         const targets = positional.slice(1).length ? positional.slice(1) : [process.cwd()];

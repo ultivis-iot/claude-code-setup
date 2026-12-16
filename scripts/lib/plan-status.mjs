@@ -541,6 +541,29 @@ export function prune(store = storeRoot(), { days = 30, includeStopped = false, 
   if (!(typeof days === 'number' && days >= 0)) fail('--days 는 0 이상의 숫자여야 합니다');
   return pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest });
 }
+// 기록 디렉터리 삭제(prune·remove 공용). 중앙 저장소 밖이면 지우지 않고, 부모(저장소 이름) 디렉터리가 비면 함께 지운다
+function deleteRecord(dir, store) {
+  if (!isInsideStore(dir, store)) fail(dir + ' 이(가) 중앙 저장소 밖이라 지우지 않았습니다');
+  fs.rmSync(dir, { recursive: true, force: true });
+  const parent = path.dirname(dir);
+  try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch { /* 이미 없음 */ }
+}
+// 사용자가 고른 Task 기록 삭제. key 는 list 의 key(<저장소>/<worktree 이름>)와 정확히 일치해야 한다(경로 탈출·. 시작 이름은 not_found).
+// 진행 중 Task 는 force 가 없으면 지우지 않는다(in_progress). PR 은 캐시만 읽는다(gh 를 기다리지 않음).
+export function removeTasks(store = storeRoot(), keys = [], { force = false } = {}) {
+  const byKey = new Map(listTasks(store, { nativePr: false }).map((t) => [t.key, t]));
+  const removed = []; const refused = [];
+  for (const key of keys) {
+    const parts = typeof key === 'string' ? key.split('/') : [];
+    const t = parts.length === 2 && parts.every((p) => p && !p.startsWith('.')) ? byKey.get(key) : null;
+    if (!t) { refused.push({ key, reason: 'not_found' }); continue; }
+    if (t.lifecycle === '진행' && !force) { refused.push({ key, reason: 'in_progress' }); continue; }
+    deleteRecord(t.dir, store);
+    byKey.delete(key);
+    removed.push({ key, lifecycle: t.lifecycle });
+  }
+  return { removed, refused };
+}
 async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pullRequest }) {
   await refreshPullRequests(prTargets(store, { now: now || new Date(), nativePr: false }), refreshOptions(store, now, pullRequest));
   const at = now || new Date();
@@ -550,12 +573,7 @@ async function pruneAfterRefresh(store, { days, includeStopped, apply, now, pull
     const last = t.last_activity || (readJson(path.join(t.dir, 'meta.json')) || {}).created_at;
     return last && (at - new Date(last)) / 86400000 > days;
   });
-  if (apply) for (const t of picked) {
-    if (!isInsideStore(t.dir, store)) fail(t.dir + ' 이(가) 중앙 저장소 밖이라 지우지 않았습니다');
-    fs.rmSync(t.dir, { recursive: true, force: true });
-    const parent = path.dirname(t.dir);
-    try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch { /* 이미 없음 */ }
-  }
+  if (apply) for (const t of picked) deleteRecord(t.dir, store);
   return picked.map((t) => ({ key: t.key, lifecycle: t.lifecycle, last_activity: t.last_activity, dir: t.dir }));
 }
 
