@@ -18,6 +18,7 @@ const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트
                                            진행 상태는 볼 때마다 Plan 문서·git·PR 로 추정(직접 등록한 기록은 건드리지 않음)
   prune [--days 30] [--include-stopped] [--yes]
                                            끝난 Task 기록 중 오래된 것 정리(--yes 없으면 목록만)
+  remove [--force] [--json] <key>...       고른 Task 기록 삭제(key 는 list --json 의 key). 진행 중인 Task 는 --force 가 있어야 지움
 
 기록 (에이전트용, 기본 대상은 현재 디렉터리의 tmp/plan-status, --dir 로 지정)
   link [--worktree 경로]                   중앙 저장소를 만들고 <worktree>/tmp/plan-status 심볼릭 링크 생성
@@ -36,14 +37,22 @@ const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트
 공통: --store 경로(중앙 저장소 재정의, 또는 PLAN_STATUS_STORE)
 `;
 
+// 값을 받는 옵션: 값이 없거나 다음 토큰이 -- 로 시작하면 사용법 오류(--store 값이 빠진 채 기본 저장소를 여는 일을 막는다). 메모·사유(--note·--reason)는 자유 문장이라 제외.
+// '--' 단독 토큰 뒤는 모두 위치 인자다(key 가 --로 시작해도 넘길 수 있음)
+const FREE_TEXT = ['note', 'reason'];
 function parse(argv) {
   const positional = []; const options = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') { positional.push(...argv.slice(i + 1)); break; }
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'approve', 'help', 'once', 'yes', 'include-stopped'].includes(key)) options[key] = true;
-      else options[key] = argv[++i];
+      if (['json', 'approve', 'help', 'once', 'yes', 'include-stopped', 'force'].includes(key)) options[key] = true;
+      else {
+        const value = argv[++i];
+        if (!FREE_TEXT.includes(key) && (value === undefined || value === '' || value.startsWith('--'))) throw new ps.PlanStatusError('--' + key + ' 에 값이 필요합니다');
+        options[key] = value;
+      }
     } else positional.push(a);
   }
   return { positional, options };
@@ -93,7 +102,9 @@ function resolveDir(options, { readOnly = false } = {}) {
 
 // PR 을 보여 주는 명령(list·show·tui --once·import·prune)은 비동기 조회를 기다려야 해서 main 은 Promise(종료 코드)를 돌려준다
 export async function main(argv, io = { out: (s) => console.log(s), err: (s) => console.error(s) }) {
-  const { positional, options } = parse(argv);
+  let parsed;
+  try { parsed = parse(argv); } catch (error) { if (error instanceof ps.PlanStatusError) { io.err('오류: ' + error.message); return 1; } throw error; }
+  const { positional, options } = parsed;
   if (options.store) process.env.PLAN_STATUS_STORE = options.store;
   const [command, sub, third] = positional;
   if (options.help || command === 'help') { io.out(HELP); return 0; }
@@ -169,6 +180,17 @@ export async function main(argv, io = { out: (s) => console.log(s), err: (s) => 
         for (const p of picked) io.out(ps.clean((options.yes ? '삭제: ' : '대상: ') + p.lifecycle + '  ' + p.key + '  마지막 활동 ' + (p.last_activity || '-')));
         if (!options.yes) io.out('지우려면 --yes 를 붙여 다시 실행하세요');
         return 0;
+      }
+      case 'remove': {
+        const keys = positional.slice(1);
+        if (!keys.length) throw new ps.PlanStatusError('사용법: remove [--force] [--json] [--] <key>...  (key 는 list --json 의 key)');
+        const r = ps.removeTasks(ps.storeRoot(), keys, { force: !!options.force });
+        if (options.json) io.out(JSON.stringify(r));
+        else {
+          for (const x of r.removed) io.out(ps.clean('삭제: ' + x.lifecycle + '  ' + x.key));
+          for (const x of r.refused) io.out(ps.clean('건너뜀: ' + x.key + '  (' + (ps.REMOVE_REASON_LABEL[x.reason] || x.reason) + (x.reason === 'in_progress' ? ', --force 필요' : '') + ')'));
+        }
+        return r.refused.length ? 1 : 0;
       }
       case 'import': {
         const targets = positional.slice(1).length ? positional.slice(1) : [process.cwd()];

@@ -66,7 +66,7 @@ export function groupStories(tasks) {
     done: list.every((t) => t.lifecycle === '종료'),
   }));
 }
-export function initState({ mode = 'gantt' } = {}) { return { mode, open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, pages: [], scroll: 0, scale: null, shift: 0 }; }
+export function initState({ mode = 'gantt' } = {}) { return { mode, open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, pages: [], scroll: 0, scale: null, shift: 0, confirm: null, notice: null }; }
 function syncState(state, stories) {
   for (const story of stories) {
     const sid = 'g:' + story.name;
@@ -128,8 +128,54 @@ function pageKey(state, key, tasks) {
     default: break;
   }
 }
+// 기록 삭제 확인 줄. 삭제 대상은 d 를 누른 시점의 Task 키로 고정한다(1초 갱신으로 목록이 바뀌어도 대상은 그대로)
+function startRemove(state, row, mode) {
+  if (mode === 'table' && row?.kind === 'step') return;
+  const list = row?.kind === 'story' ? row.story.tasks : row?.task ? [row.task] : [];
+  if (!list.length) return;
+  // 확인 줄은 name(전체 key 또는 Story 이름)만 폭에 맞춰 줄이고 질문과 (y/N) 은 항상 남긴다
+  const confirm = row.kind === 'story'
+    ? { keys: list.map((t) => t.key), stage: 'first', pre: 'Story ', name: row.story.name, post: '의 Task ' + list.length + '개 기록을 지울까요? (y/N)' }
+    : { keys: list.map((t) => t.key), stage: 'first', pre: '', name: row.task.key, post: ' 기록을 지울까요? (y/N)' };
+  // 질문과 (y/N) 이 폭에 들어가지 않으면(진행 중인 Task 가 있으면 두 번째 확인 문구도) 확인을 띄우지 않고 알린다
+  const need = Math.max(cellWidth(confirm.pre + confirm.post), list.some((t) => t.lifecycle === '진행') ? cellWidth(forceQuestion(list.length)) : 0) + 1;
+  if (state.width && need > state.width) { state.notice = NARROW_NOTICE; return; }
+  state.confirm = { ...confirm, need };
+}
+// 확인 대기 중의 키. y 만 진행하고 나머지(q 포함)는 취소한다. 진행 중인 Task 가 있으면 첫 y 뒤에 한 번 더 묻는다.
+// 두 번째 확인을 띄울 때 진행 중인 Task 의 key 집합(forceKeys)을 고정하고, 마지막 y 에서는 그 집합만 force 로 지운다(확인하는 사이 새로 진행이 된 Task 는 거부됨).
+// 실제 삭제는 하지 않고 { remove: { keys, forceKeys } } 로 알린다(runTui 가 주입된 삭제 함수로 처리)
+const NARROW_NOTICE = '좁아서 삭제 불가';
+const forceQuestion = (n) => '진행 중인 Task ' + n + '개가 포함됩니다. 정말 지울까요? (y/N)';
+function confirmKey(state, key, tasks) {
+  const c = state.confirm; state.confirm = null;
+  if (key !== 'y') return { quit: false };
+  // 확인이 떠 있는 동안 터미널이 좁아져 마지막으로 그린 질문이 잘렸으면 y 를 승인으로 받지 않고 취소한다(startRemove 와 같은 폭 기준)
+  const need = c.stage === 'force' ? cellWidth(forceQuestion(c.forceKeys.length)) + 1 : c.need;
+  if (state.width && need > state.width) { state.notice = NARROW_NOTICE; return { quit: false }; }
+  if (c.stage === 'first') {
+    const forceKeys = tasks.filter((t) => c.keys.includes(t.key) && t.lifecycle === '진행').map((t) => t.key);
+    if (forceKeys.length) {
+      if (state.width && cellWidth(forceQuestion(forceKeys.length)) + 1 > state.width) { state.notice = NARROW_NOTICE; return { quit: false }; }
+      state.confirm = { ...c, stage: 'force', forceKeys }; return { quit: false };
+    }
+    return { quit: false, remove: { keys: c.keys, forceKeys: [] } };
+  }
+  return { quit: false, remove: { keys: c.keys, forceKeys: c.forceKeys } };
+}
+export function confirmText(state, width = Infinity) {
+  const c = state.confirm;
+  if (!c) return state.notice || '';
+  if (c.stage === 'force') return forceQuestion(c.forceKeys.length);
+  const room = width - 1 - cellWidth(c.pre + c.post);
+  const name = cellWidth(c.name) <= room ? c.name : room >= 2 ? cut(c.name, room - 1).out + '…' : '';
+  return c.pre + name + c.post;
+}
 export function handleKey(state, key, rows, tasks = []) {
-  if (key === 'q' || key === '\x03') return { quit: true };
+  if (key === '\x03') return { quit: true };
+  if (state.confirm) return confirmKey(state, key, tasks);
+  state.notice = null;
+  if (key === 'q') return { quit: true };
   if (!state.view && state.pages.length) { pageKey(state, key, tasks); return { quit: false }; }
   if (state.view) {
     if (key === 'up' || key === 'k') state.scroll = Math.max(0, state.scroll - 1);
@@ -138,6 +184,16 @@ export function handleKey(state, key, rows, tasks = []) {
     else if (key === 'esc' || key === 'left' || key === 'enter') state.view = null;
     else if (key === 'pgup') state.scroll = Math.max(0, state.scroll - 10);
     else if (key === 'pgdn') state.scroll += 10;
+    return { quit: false };
+  }
+  if (key === 'd') {
+    // 대상은 마지막으로 그린 화면의 선택 행 식별자로 정한다(그린 뒤 목록 순서가 바뀌어도 다른 행을 지우지 않음). 그 행이 사라졌으면 확인을 띄우지 않는다
+    const drawn = state.drawn && state.drawn.cursor === state.cursor ? state.drawn : null;
+    const row = drawn ? rows.find((r) => r.id === drawn.id) : rows[state.cursor];
+    // Story 행은 그릴 때의 하위 Task 구성과 지금 구성이 같을 때만(그 사이 Task 가 생기거나 사라졌으면 확인을 띄우지 않는다)
+    // (순서만 바뀐 경우는 같은 구성)
+    if (drawn?.keys && row?.kind === 'story' && [...drawn.keys].sort().join('\n') !== row.story.tasks.map((t) => t.key).sort().join('\n')) { state.notice = '목록이 바뀌어 다시 선택하세요'; return { quit: false }; }
+    startRemove(state, row, state.mode);
     return { quit: false };
   }
   if (key === 't') { state.mode = state.mode === 'gantt' ? 'table' : 'gantt'; state.cursor = 0; state.top = 0; return { quit: false }; }
@@ -429,7 +485,7 @@ function renderGantt(tasks, state, { width, height, color, now }) {
   out.push(line([[' ' + info, ''], [ct ? '   (' + ct.key + ')' : '', 'dim']], width, opts));
   out.push(line(color ? [[' ', ''], ['█', 'green'], [' 완료  ', 'dim'], ['█', 'yellow'], [' 진행 중  ', 'dim'], ['█', 'red'], [' 막힘  ', 'dim'], ['│', 'blue'], [' 지금', 'dim']]
     : [[' █ 완료  ▓ 진행 중  ■ 막힘  │ 지금', '']], width, opts));
-  out.push(line([['↑↓ 이동  Enter 상세  p Task 플랜  s Story 플랜  ←→ 시간 이동  +/- 눈금  0 처음 눈금  t 표  a 주의만  q 종료', 'dim']], width, opts));
+  out.push(line([['↑↓ 이동  Enter 상세  p Task 플랜  s Story 플랜  ←→ 시간 이동  +/- 눈금  0 처음 눈금  t 표  a 주의만  d 기록 삭제  q 종료', 'dim']], width, opts));
   return out.slice(0, height).concat(Array(Math.max(0, height - out.length)).fill(' '.repeat(width)));
 }
 
@@ -517,7 +573,17 @@ function renderPage(tasks, state, { width, height, color }) {
 }
 
 // ---- 렌더링 ----
-export function render(tasks, state, { width = 80, height = 24, color = true, now = new Date() } = {}) {
+export function render(tasks, state, opts = {}) {
+  const out = renderScreen(tasks, state, opts);
+  const shown = state.view || state.pages.length ? null : buildRows(tasks, state)[state.cursor];
+  state.drawn = shown ? { cursor: state.cursor, id: shown.id, keys: shown.kind === 'story' ? shown.story.tasks.map((t) => t.key) : null } : null;
+  // 삭제 확인·결과는 목록 화면의 맨 아래 줄에 보인다
+  state.width = opts.width ?? 80;
+  const text = confirmText(state, opts.width ?? 80);
+  if (text && out && !state.view && !state.pages.length) out[out.length - 1] = line([[' ' + text, state.confirm ? 'yellow' : 'red']], opts.width ?? 80, { color: opts.color ?? true });
+  return out;
+}
+function renderScreen(tasks, state, { width = 80, height = 24, color = true, now = new Date() } = {}) {
   const out = [];
   const opts = { color };
   if (state.view) {
@@ -561,7 +627,7 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
   out.push(line([['─'.repeat(width), 'dim']], width, opts));
   const info = panel(rows[state.cursor], width, now, color);
   for (let i = 0; i < PANEL_LINES; i++) out.push(line(info[i] ? [[' ', ''], ...info[i]] : [], width, opts));
-  out.push(line([['↑↓ 이동  Enter Story/Task 플랜·Step 상세  →/← 펼침·접기  Space 펼침 토글  t 간트  a 주의만  r 새로고침  q 종료', 'dim']], width, opts));
+  out.push(line([['↑↓ 이동  Enter Story/Task 플랜·Step 상세  →/← 펼침·접기  Space 펼침 토글  t 간트  a 주의만  r 새로고침  d 기록 삭제  q 종료', 'dim']], width, opts));
   return out;
 }
 
@@ -571,7 +637,7 @@ export function render(tasks, state, { width = 80, height = 24, color = true, no
 // --once·파이프 출력은 한 번만 그리므로 조회를 병렬로 끝까지 기다린 뒤(상한 10초) 그린다(Promise 를 돌려준다).
 // store·pullRequest·now 는 테스트용 교체 지점이다.
 const TUI_PR_CONCURRENCY = 2;
-export async function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, store = ps.storeRoot(), pullRequest = ghPullRequest, now = () => new Date() } = {}) {
+export async function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, store = ps.storeRoot(), pullRequest = ghPullRequest, now = () => new Date(), remove = (keys, options) => ps.removeTasks(store, keys, options) } = {}) {
   const state = initState();
   const tasksNow = () => ps.listTasks(store, { now: now() });
   const frame = (tasks = tasksNow()) => render(tasks, state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
@@ -605,11 +671,23 @@ export async function runTui({ once = false, stdin = process.stdin, stdout = pro
   const onResize = guard(() => draw());
   // 입력 조각 하나에 키가 여러 개여도 목록(git 상태 포함)은 한 번만 만든다
   const onData = guard((chunk) => {
-    const tasks = tasksNow();
+    let tasks = tasksNow();
     for (const key of parseKeys(chunk)) {
-      if (key === 'r') continue;
+      if (key === 'r' && !state.confirm) continue;
+      const before = state.confirm;
       const result = handleKey(state, key, buildRows(tasks, state), tasks);
       if (result.quit) { finish(); return; }
+      // 확인 단계에 들어가거나 다음 단계로 넘어가면 이 입력의 남은 키는 버리고 바로 그린다(붙여 넣은 'dyy' 가 확인 없이 지우지 않게)
+      if (state.confirm && state.confirm !== before) break;
+      if (result.remove) {
+        // 삭제 실패는 하단에 한 줄로 알리고 TUI 는 계속한다
+        try {
+          const r = remove(result.remove.keys, { forceKeys: result.remove.forceKeys });
+          if (r?.refused?.length) state.notice = '삭제하지 못함: ' + r.refused.map((x) => x.key + '(' + (ps.REMOVE_REASON_LABEL[x.reason] || x.reason) + ')').join(', ');
+        } catch (error) { state.notice = '삭제 실패: ' + (error?.message || error); }
+        tasks = tasksNow();
+        state.cursor = Math.min(state.cursor, Math.max(0, buildRows(tasks, state).length - 1));
+      }
     }
     draw(tasks);
   });

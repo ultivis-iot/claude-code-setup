@@ -565,7 +565,7 @@ WORKTREE_ROOT="/your/path/to/worktrees"
 | `wa` | Worktree 추가 (원격 브랜치 선택 또는 새 브랜치) |
 | `wr` | Worktree 삭제 (복수 선택: `1,3,5` / `1-3` / `a`=merged 전체) |
 | `gw` | `git worktree list` 단축 |
-| `wbs` | Plan 진행 상태 TUI(간트·표). `wbs list`·`wbs show` 로 요약, `wbs import <worktree...>` 로 기록 없이 진행 중인 작업을 등록(진행 상태는 볼 때마다 Plan 문서·git·PR 로 추정) ([docs/references/plan-status.md](docs/references/plan-status.md)) |
+| `wbs` | Plan 진행 상태 TUI(간트·표). `wbs list`·`wbs show` 로 요약, `wbs remove <key>...`(TUI 는 `d`)로 기록 삭제, `wbs import <worktree...>` 로 기록 없이 진행 중인 작업을 등록(진행 상태는 볼 때마다 Plan 문서·git·PR 로 추정) ([docs/references/plan-status.md](docs/references/plan-status.md)) |
 
 ### Claude Code 세션 명령어
 
