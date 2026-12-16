@@ -356,6 +356,22 @@ check('required checks must be present and green; unknown requirements are never
   const unknown = judge({ headSha: HEAD, comments: clean, requiredChecks: null });
   assert.equal(unknown.complete, false);
   assert.equal(unknown.checks.required_unknown, true);
+  // 요금제가 필수 check 를 허용하지 않으면 필수 check 가 없는 것이고, 보이는 checks 가 통과하면 완료다
+  const free = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [{ name: 'ci', conclusion: 'SUCCESS' }] });
+  assert.equal(free.complete, true);
+  assert.deepEqual([free.checks.required_unknown, free.checks.required_unsupported], [false, true]);
+  const freeRed = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [{ name: 'ci', conclusion: 'FAILURE' }] });
+  assert.equal(freeRed.complete, false);
+  // check 가 하나도 없으면(push 직후 CI 미등록) 요금제로 필수 check 를 못 읽는 저장소에서는 완료가 아니다
+  const freeEmpty = judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true });
+  assert.equal(freeEmpty.complete, false);
+  // 리뷰 브리지 status 만 있으면 CI 등록 증거가 아니다(이름을 바꾼 경우 포함)
+  const reviewOnly = [{ name: 'ai-review', state: 'SUCCESS' }];
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: reviewOnly }).complete, false);
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, reviewStatus: 'bot-review', checks: [{ name: 'bot-review', state: 'SUCCESS' }] }).complete, false);
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], requiredUnsupported: true, checks: [...reviewOnly, { name: 'ci', conclusion: 'SUCCESS' }] }).complete, true);
+  // 필수 check 를 읽을 수 있는 저장소는 이전과 같다(리뷰 status 만 있어도 필수 check 가 없으면 완료)
+  assert.equal(judge({ headSha: HEAD, comments: clean, requiredChecks: [], checks: reviewOnly }).complete, true);
   // 호출자가 필수 check 를 넘기지 않으면 모르는 것으로 본다
   assert.equal(assess({ headSha: HEAD, comments: clean, prFiles: PR_FILES, authorAssociation: 'MEMBER' }).complete, false);
 });
@@ -471,19 +487,22 @@ try {
     const view = { headRefOid: head, baseRefName: 'main', files: [{ path: 'a.mjs' }], statusCheckRollup: [{ name: 'ci', conclusion: 'FAILURE' }, { context: 'lint', state: 'SUCCESS' }] };
     const rules = [{ type: 'deletion' }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'lint' }] } }];
     const comments = [{ id: 7, created_at: 't', login: 'isaac-notion-bot', body: block({ head_sha: head, findings: [finding('via-gh')] }) }];
+    const cleanComments = [{ id: 8, created_at: 't', login: 'isaac-notion-bot', body: block({ head_sha: head }) }];
     writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}
 const args = process.argv.slice(2);
 require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const out = (s) => process.stdout.write(s + '\\n');
-if (args[0] === 'pr' && args[1] === 'view') out(${JSON.stringify(JSON.stringify(view))});
-else if (args[0] === 'api' && args[1].endsWith('/comments')) for (const c of ${JSON.stringify(comments)}) out(JSON.stringify(c));
+if (args[0] === 'pr' && args[1] === 'view') { const v = ${JSON.stringify(view)}; if (process.env.FAKE_ROLLUP) v.statusCheckRollup = JSON.parse(process.env.FAKE_ROLLUP); out(JSON.stringify(v)); }
+else if (args[0] === 'api' && args[1].endsWith('/comments')) for (const c of (process.env.FAKE_CLEAN ? ${JSON.stringify(cleanComments)} : ${JSON.stringify(comments)})) out(JSON.stringify(c));
 else if (args[0] === 'api' && args[1].includes('/pulls/')) out('MEMBER');
 else if (args[0] === 'api' && args[1] === 'repos/o/r/rules/branches/main?per_page=100') {
   if (process.env.FAKE_RULES === 'fail') { process.stderr.write('gh: Server Error (HTTP 500)'); process.exit(1); }
+  if (process.env.FAKE_RULES === 'plan') { out('{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}'); process.stderr.write('gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)'); process.exit(1); }
   out(process.env.FAKE_RULES || ${JSON.stringify(JSON.stringify(rules))});
 }
 else if (args[0] === 'api' && args[1] === 'repos/o/r/branches/main/protection/required_status_checks') {
   if (process.env.FAKE_PROTECTION === 'forbidden') { process.stderr.write('gh: Resource not accessible (HTTP 403)'); process.exit(1); }
+  if (process.env.FAKE_PROTECTION === 'plan') { process.stderr.write('gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)'); process.exit(1); }
   if (process.env.FAKE_PROTECTION) out(process.env.FAKE_PROTECTION);
   else { process.stderr.write('gh: Branch not protected (HTTP 404)'); process.exit(1); }
 }
@@ -502,7 +521,7 @@ else { process.stderr.write('unexpected gh ' + args.join(' ')); process.exit(1);
     assert.deepEqual(JSON.parse(eqRepo.stdout).checks, out.checks);
     assert.deepEqual(out.to_fix.map((f) => f.id), ['via-gh']);  // MEMBER 이고 PR 파일 안이라 자동 수정 대상
     // rulesets 의 필수 check(lint)와 브랜치 보호(404 = 없음)를 합친다
-    assert.deepEqual(out.checks, { total: 2, not_passed: ['ci'], required: ['lint'], missing_required: [], required_unknown: false });
+    assert.deepEqual(out.checks, { total: 2, not_passed: ['ci'], required: ['lint'], missing_required: [], required_unknown: false, required_unsupported: false });
     // 브랜치 보호의 필수 check 도 더한다(contexts 와 checks 둘 다)
     const both = status({ FAKE_PROTECTION: JSON.stringify({ contexts: ['build'], checks: [{ context: 'e2e' }] }) });
     assert.deepEqual(both.checks.required, ['lint', 'build', 'e2e']);
@@ -525,6 +544,23 @@ else { process.stderr.write('unexpected gh ' + args.join(' ')); process.exit(1);
     // 필수 check 가 하나도 없으면(빈 rules, 보호 404) 보이는 checks 만으로 판정한다
     const noneRequired = status({ FAKE_RULES: '[]' });
     assert.deepEqual([noneRequired.checks.required, noneRequired.checks.required_unknown], [[], false]);
+    // GitHub Free 의 private 저장소: 요금제가 rulesets·브랜치 보호를 막는 403 은 '모름' 이 아니라 '필수 check 없음' 이다
+    const free = status({ FAKE_RULES: 'plan', FAKE_PROTECTION: 'plan' });
+    assert.deepEqual([free.checks.required, free.checks.required_unknown, free.checks.required_unsupported], [[], false, true]);
+    // 요금제 403 + 지적 없는 보고서: CI 가 성공했으면 CLI 도 완료, rollup 이 비었거나 리뷰 status 만 있으면 완료가 아니다
+    const freeEnv = { FAKE_RULES: 'plan', FAKE_PROTECTION: 'plan', FAKE_CLEAN: '1' };
+    assert.equal(status({ ...freeEnv, FAKE_ROLLUP: JSON.stringify([{ context: 'ai-review', state: 'SUCCESS' }, { name: 'ci', conclusion: 'SUCCESS' }]) }).complete, true);
+    assert.equal(status({ ...freeEnv, FAKE_ROLLUP: '[]' }).complete, false);
+    assert.equal(status({ ...freeEnv, FAKE_ROLLUP: JSON.stringify([{ context: 'ai-review', state: 'SUCCESS' }]) }).complete, false);
+    assert.equal(status({ ...freeEnv, REVIEW_STATUS_CONTEXT: 'bot-review', FAKE_ROLLUP: JSON.stringify([{ context: 'bot-review', state: 'SUCCESS' }]) }).complete, false);
+    // rulesets 만 요금제로 막히고 브랜치 보호가 읽히면 그 필수 check 를 기다린다
+    const rulesPlan = status({ FAKE_RULES: 'plan', FAKE_PROTECTION: JSON.stringify({ contexts: ['build'] }) });
+    assert.deepEqual([rulesPlan.checks.required, rulesPlan.checks.missing_required, rulesPlan.checks.required_unsupported, rulesPlan.complete], [['build'], ['build'], true, false]);
+    // rulesets 는 읽히고 브랜치 보호만 요금제가 막으면 rulesets 의 필수 check 는 그대로 남는다
+    const partialPlan = status({ FAKE_PROTECTION: 'plan' });
+    assert.deepEqual([partialPlan.checks.required, partialPlan.checks.required_unknown, partialPlan.checks.required_unsupported], [['lint'], false, true]);
+    // 요금제 문구가 없는 403 은 여전히 모름이다
+    assert.equal(status({ FAKE_PROTECTION: 'forbidden' }).checks.required_unsupported, false);
     const asked = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(asked.some((a) => a[0] === 'pr' && a.includes('o/r')), 'pr view uses --repo');
     assert.ok(asked.some((a) => a[1] === 'repos/o/r/issues/21/comments'));
