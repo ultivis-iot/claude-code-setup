@@ -568,7 +568,7 @@ export function removeTasks(store = storeRoot(), keys = [], { force = false, for
     try {
       const parts = typeof key === 'string' ? key.split('/') : [];
       const dir = parts.length === 2 && parts.every(isRecordName) ? exactRecordDir(store, parts[0], parts[1]) : null;
-      const t = dir ? taskSummary(store, parts[0], parts[1], { nativePr: false, memo: false }) : null;
+      const t = dir ? taskSummary(store, parts[0], parts[1], { nativePr: false, memo: false }, { strict: true }) : null;
       if (!t) { refused.push({ key, reason: 'not_found' }); continue; }
       if (t.lifecycle === '진행' && !force && !forceKeys.includes(key)) { refused.push({ key, reason: 'in_progress' }); continue; }
       deleteRecord(t.dir, store);
@@ -605,7 +605,7 @@ function recordEntries(store) {
   let repos = [];
   try { repos = fs.readdirSync(store, { withFileTypes: true }).filter(visible); } catch { return []; }
   // 저장소 디렉터리를 읽는 사이 다른 프로세스가 지웠으면(ENOENT) 그 항목만 건너뛴다
-  const children = (repo) => { try { return fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible); } catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
+  const children = (repo) => { try { return fs.readdirSync(path.join(store, repo.name), { withFileTypes: true }).filter(visible); } catch { return []; } }; // 사라졌거나(ENOENT) 읽을 수 없는(권한 등) 저장소 디렉터리는 그 항목만 건너뛴다(다른 기록은 정상 출력)
   return repos.flatMap((repo) => children(repo).map((wt) => ({ repo, wt, dir: path.join(store, repo.name, wt.name) })));
 }
 // 모든 Task 의 요약. PR 은 캐시만 읽는다(gh 를 기다리지 않음). 결과를 기다려 출력하는 CLI 는 listTasksAsync 를 쓴다
@@ -618,9 +618,10 @@ export function listTasks(store = storeRoot(), options = {}) {
   return out;
 }
 // 기록 하나의 요약(list 와 같은 lifecycle 계산). 기록 디렉터리가 아니거나(심볼릭 링크 포함) Plan 이 없으면 null
-function taskSummary(store, repoName, wtName, options = {}) {
+// strict(remove): ENOENT·ENOTDIR 이 아닌 오류(권한 등)는 던져 그 key 의 error 로 처리한다. 목록은 그 기록만 건너뛴다
+function taskSummary(store, repoName, wtName, options = {}, { strict = false } = {}) {
   const dir = path.join(store, repoName, wtName);
-  try { if (!fs.lstatSync(path.join(store, repoName)).isDirectory() || !fs.lstatSync(dir).isDirectory()) return null; } catch (error) { if (missing(error)) return null; throw error; }
+  try { if (!fs.lstatSync(path.join(store, repoName)).isDirectory() || !fs.lstatSync(dir).isDirectory()) return null; } catch (error) { if (strict && !missing(error)) throw error; return null; }
   const info = analyze(dir, { store, ...options });
   if (!info) return null;
   const meta = readJson(path.join(dir, 'meta.json')) || {};

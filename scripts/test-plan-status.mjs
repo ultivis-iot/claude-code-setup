@@ -777,6 +777,17 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
       const res = ps.removeTasks(store, ['e5/x', 'e6/y'], { force: true });
       assert.deepEqual(res.refused, [{ key: 'e5/x', reason: 'error' }]);
       assert.deepEqual(res.removed.map((x) => x.key), ['e6/y']);
+      // 목록은 권한이 막힌 저장소 디렉터리만 건너뛰고 다른 기록을 낸다
+      ps.initPlan(path.join(store, 'e8/ok'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+      assert.ok(ps.listTasks(store).some((x) => x.key === 'e8/ok'), '권한 막힌 저장소가 있어도 list 가 나머지를 낸다');
+      // 저장소 디렉터리는 읽을 수 있지만 안의 기록을 탐색할 수 없는 경우(lstat EACCES): 목록은 건너뛰고 remove 는 그 key 의 error
+      ps.initPlan(path.join(store, 'e7/z'), { intent: 'x', steps: [{ id: 'a', title: 'A' }] }, at(0));
+      chmodSync(path.join(store, 'e7'), 0o444);
+      try {
+        assert.ok(ps.listTasks(store).some((x) => x.key === 'e8/ok') && !ps.listTasks(store).some((x) => x.key === 'e7/z'));
+        assert.deepEqual(ps.removeTasks(store, ['e7/z', 'e8/ok'], { force: true }), { removed: [{ key: 'e8/ok', lifecycle: '진행' }], refused: [{ key: 'e7/z', reason: 'error' }] });
+      } finally { chmodSync(path.join(store, 'e7'), 0o755); }
+      ps.removeTasks(store, ['e7/z'], { force: true });
     } finally { chmodSync(path.join(store, 'e5'), 0o755); }
     ps.removeTasks(store, ['e5/x'], { force: true });
   }
@@ -852,6 +863,31 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(s.confirm, null);
   tui.handleKey(s, 'd', rowsOf(s), tasks);
   assert.equal(s.confirm?.name, '묶음', '구성이 같으면 확인을 띄운다');
+  // 순서만 바뀐 Story 구성은 같은 구성이다. 구성이 다르면 확인 대신 알림을 보인다
+  s.confirm = null;
+  {
+    const reordered = rowsOf(s).map((x) => (x.kind === 'story' ? { ...x, story: { ...x.story, tasks: [...x.story.tasks].reverse() } } : x));
+    tui.handleKey(s, 'd', reordered, tasks);
+    assert.equal(s.confirm?.name, '묶음', '순서만 바뀌면 확인을 띄운다');
+    s.confirm = null;
+    tui.handleKey(s, 'd', tui.buildRows(tasks.filter((x) => x.key !== 'r/run'), s), tasks);
+    assert.equal(s.confirm, null); assert.equal(s.notice, '목록이 바뀌어 다시 선택하세요');
+    assert.match(last(s), /목록이 바뀌어 다시 선택하세요/);
+  }
+  // 좁은 터미널: 질문과 (y/N) 이 들어가지 않으면 확인을 띄우지 않고 알린다(진행 중인 Task 가 있으면 두 번째 확인 문구도 들어가야 한다)
+  for (const [width, key, expectConfirm] of [[20, 'r/fin', false], [32, 'r/fin', true], [32, 'r/run', false], [80, 'r/run', true]]) {
+    const ns = tui.initState({ mode: 'table' });
+    select(ns, (x) => x.kind === 'task' && x.task.key === key);
+    const narrow = { ...opts, width };
+    tui.render(tasks, ns, narrow);
+    tui.handleKey(ns, 'd', rowsOf(ns), tasks);
+    const line1 = tui.render(tasks, ns, narrow).at(-1);
+    assert.ok(tui.cellWidth(line1) <= width, line1);
+    if (expectConfirm) {
+      assert.ok(ns.confirm, width + ' ' + key); assert.match(line1, /\(y\/N\)/);
+      if (key === 'r/run') { tui.handleKey(ns, 'y', rowsOf(ns), tasks); assert.match(tui.render(tasks, ns, narrow).at(-1), /정말 지울까요\? \(y\/N\)/); }
+    } else { assert.equal(ns.confirm, null, width + ' ' + key); assert.match(line1, /좁아서 삭제 불가/); }
+  }
   // 80열·긴 key: 이름을 줄여도 질문과 (y/N) 은 남는다
   {
     const longStore = path.join(temporary, 'remove-tui-long');

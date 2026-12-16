@@ -134,19 +134,28 @@ function startRemove(state, row, mode) {
   const list = row?.kind === 'story' ? row.story.tasks : row?.task ? [row.task] : [];
   if (!list.length) return;
   // 확인 줄은 name(전체 key 또는 Story 이름)만 폭에 맞춰 줄이고 질문과 (y/N) 은 항상 남긴다
-  state.confirm = row.kind === 'story'
+  const confirm = row.kind === 'story'
     ? { keys: list.map((t) => t.key), stage: 'first', pre: 'Story ', name: row.story.name, post: '의 Task ' + list.length + '개 기록을 지울까요? (y/N)' }
     : { keys: list.map((t) => t.key), stage: 'first', pre: '', name: row.task.key, post: ' 기록을 지울까요? (y/N)' };
+  // 질문과 (y/N) 이 폭에 들어가지 않으면(진행 중인 Task 가 있으면 두 번째 확인 문구도) 확인을 띄우지 않고 알린다
+  const need = Math.max(cellWidth(confirm.pre + confirm.post), list.some((t) => t.lifecycle === '진행') ? cellWidth(forceQuestion(list.length)) : 0) + 1;
+  if (state.width && need > state.width) { state.notice = NARROW_NOTICE; return; }
+  state.confirm = confirm;
 }
 // 확인 대기 중의 키. y 만 진행하고 나머지(q 포함)는 취소한다. 진행 중인 Task 가 있으면 첫 y 뒤에 한 번 더 묻는다.
 // 두 번째 확인을 띄울 때 진행 중인 Task 의 key 집합(forceKeys)을 고정하고, 마지막 y 에서는 그 집합만 force 로 지운다(확인하는 사이 새로 진행이 된 Task 는 거부됨).
 // 실제 삭제는 하지 않고 { remove: { keys, forceKeys } } 로 알린다(runTui 가 주입된 삭제 함수로 처리)
+const NARROW_NOTICE = '좁아서 삭제 불가';
+const forceQuestion = (n) => '진행 중인 Task ' + n + '개가 포함됩니다. 정말 지울까요? (y/N)';
 function confirmKey(state, key, tasks) {
   const c = state.confirm; state.confirm = null;
   if (key !== 'y') return { quit: false };
   if (c.stage === 'first') {
     const forceKeys = tasks.filter((t) => c.keys.includes(t.key) && t.lifecycle === '진행').map((t) => t.key);
-    if (forceKeys.length) { state.confirm = { ...c, stage: 'force', forceKeys }; return { quit: false }; }
+    if (forceKeys.length) {
+      if (state.width && cellWidth(forceQuestion(forceKeys.length)) + 1 > state.width) { state.notice = NARROW_NOTICE; return { quit: false }; }
+      state.confirm = { ...c, stage: 'force', forceKeys }; return { quit: false };
+    }
     return { quit: false, remove: { keys: c.keys, forceKeys: [] } };
   }
   return { quit: false, remove: { keys: c.keys, forceKeys: c.forceKeys } };
@@ -154,7 +163,7 @@ function confirmKey(state, key, tasks) {
 export function confirmText(state, width = Infinity) {
   const c = state.confirm;
   if (!c) return state.notice || '';
-  if (c.stage === 'force') return '진행 중인 Task ' + c.forceKeys.length + '개가 포함됩니다. 정말 지울까요? (y/N)';
+  if (c.stage === 'force') return forceQuestion(c.forceKeys.length);
   const room = width - 1 - cellWidth(c.pre + c.post);
   const name = cellWidth(c.name) <= room ? c.name : room >= 2 ? cut(c.name, room - 1).out + '…' : '';
   return c.pre + name + c.post;
@@ -179,7 +188,8 @@ export function handleKey(state, key, rows, tasks = []) {
     const drawn = state.drawn && state.drawn.cursor === state.cursor ? state.drawn : null;
     const row = drawn ? rows.find((r) => r.id === drawn.id) : rows[state.cursor];
     // Story 행은 그릴 때의 하위 Task 구성과 지금 구성이 같을 때만(그 사이 Task 가 생기거나 사라졌으면 확인을 띄우지 않는다)
-    if (drawn?.keys && row?.kind === 'story' && drawn.keys.join('\n') !== row.story.tasks.map((t) => t.key).join('\n')) return { quit: false };
+    // (순서만 바뀐 경우는 같은 구성)
+    if (drawn?.keys && row?.kind === 'story' && [...drawn.keys].sort().join('\n') !== row.story.tasks.map((t) => t.key).sort().join('\n')) { state.notice = '목록이 바뀌어 다시 선택하세요'; return { quit: false }; }
     startRemove(state, row, state.mode);
     return { quit: false };
   }
@@ -565,6 +575,7 @@ export function render(tasks, state, opts = {}) {
   const shown = state.view || state.pages.length ? null : buildRows(tasks, state)[state.cursor];
   state.drawn = shown ? { cursor: state.cursor, id: shown.id, keys: shown.kind === 'story' ? shown.story.tasks.map((t) => t.key) : null } : null;
   // 삭제 확인·결과는 목록 화면의 맨 아래 줄에 보인다
+  state.width = opts.width ?? 80;
   const text = confirmText(state, opts.width ?? 80);
   if (text && out && !state.view && !state.pages.length) out[out.length - 1] = line([[' ' + text, state.confirm ? 'yellow' : 'red']], opts.width ?? 80, { color: opts.color ?? true });
   return out;
