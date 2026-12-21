@@ -789,6 +789,7 @@ ok({ type: "ok" });
     check("story-eval WBS prompt: 기존 Plan 은 --agent 를 고정하지 않고 DONE·IN_PROGRESS Step 재개 방법을 안내한다", !/--agent worker/.test(wp2) && /DONE/.test(wp2) && /IN_PROGRESS/.test(wp2), wp2);
     // worktree 의 하위 디렉터리를 가리키면(저장소·브랜치는 맞아도) 루트가 아니라서 등록하지 않는다
     const wbsS = mkWt("wbs-s", "wbs-s"); mkdirSync(join(wbsS, "sub"), { recursive: true });
+    writeFileSync(join(ROOT, "not-a-dir.txt"), "file"); // 이 아래에는 디렉터리를 만들 수 없다(검색 루트 생성 실패 시험용)
     // Task 저장소(ssh:// 형식 origin)는 호출 위치(cwd)의 저장소가 아니다: 경로가 사라졌으면 Task 저장소에서 브랜치의 worktree 를 찾는다
     const otherRepo = join(HOME, "Git", "repo"), gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
     mkdirSync(otherRepo, { recursive: true });
@@ -821,7 +822,6 @@ ok({ type: "ok" });
     check("story-eval WBS: github.com 이 아닌 호스트의 origin 은 Task 저장소로 인정하지 않는다", ys[0].wbs.state === "error" && ys[0].wbs.no_manual === true && !existsSync(join(ROOT, "spoof-wt", "tmp", "plan-status")), JSON.stringify(ys[0].wbs) + yr.all);
     check("story-eval WBS: 저장소 이름 대소문자가 달라도 Task 저장소에서 worktree 를 찾는다", ["registered", "existing"].includes(ys[1].wbs.state) && ys[1].worktree && realpathSync(ys[1].worktree) === realpathSync(join(ROOT, "other-wt")), JSON.stringify([ys[1].wbs, ys[1].worktree]));
     check("story-eval WBS: 경로·브랜치가 있으면 저장소 검색(검색 루트 생성 실패 포함)과 무관하게 평가를 끝낸다", yr.code === 0 && ys[2].wbs.state === "existing" && ys.length === 3, yr.all);
-    writeFileSync(join(ROOT, "not-a-dir.txt"), "file"); // 이 아래에는 디렉터리를 만들 수 없다
     // 설정된 검색 루트(WORKTREE_ROOT)를 만들 수 없어도 ~/Git 의 체크아웃은 찾는다(handoff 에 브랜치·경로가 없는 Task)
     const zDir = join(ROOT, "story-eval-wbs-z");
     flowRunRoot(["story-eval", "--out-dir", zDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Z Story" }, tasks: [
