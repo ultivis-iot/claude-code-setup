@@ -747,6 +747,32 @@ ok({ type: "ok" });
     const wr2 = flowRun(["story-eval", "--out-dir", wdir, "--input", JSON.stringify(wInput)]);
     const wsum2 = JSON.parse(readFileSync(join(wdir, "summary.json"), "utf8"));
     check("story-eval WBS: 재실행은 existing 이고 Plan 을 바꾸지 않는다", wr2.code === 0 && wsum2.tasks.find((t) => t.task_id === "w1").wbs.state === "existing" && JSON.stringify(psLib.currentPlan(wt("w1").wbs.dir)) === JSON.stringify(planBefore), wr2.all);
+    // worktree 가 Task 브랜치가 아니면(같은 경로를 다른 브랜치로 재사용) 등록하지 않고 error — Plan 도 Task 별 안내도 만들지 않는다
+    const wbsM = mkWt("wbs-m", "wbs-m-reused");
+    const mdir = join(ROOT, "story-eval-wbs-mismatch");
+    const mr = flowRun(["story-eval", "--out-dir", mdir, "--input", JSON.stringify({ source: "handoff", story: { title: "Mismatch Story" }, tasks: [{ notion_task_id: "m1", name: "브랜치 불일치 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/511", branch: "wbs-m-expected", base_branch: "dev", worktree: wbsM }] })]);
+    const ms = JSON.parse(readFileSync(join(mdir, "summary.json"), "utf8")).tasks[0];
+    const mp = readFileSync(ms.prompt, "utf8");
+    check("story-eval WBS: worktree 브랜치가 Task 브랜치와 다르면 등록하지 않고 error 로 남긴다", mr.code === 0 && ms.wbs.state === "error" && /wbs-m-reused/.test(ms.wbs.error) && /wbs-m-expected/.test(ms.wbs.error) && !existsSync(join(wbsM, "tmp", "plan-status")) && !ms.wbs.dir, JSON.stringify(ms.wbs) + mr.all);
+    check("story-eval WBS prompt: 브랜치 불일치면 그 worktree 에 init 하라고 안내하지 않는다", !/init --file/.test(mp) && /Do not register/.test(mp), mp);
+    // Plan 파일을 쓸 수 없어도(plans 가 일반 파일) 다른 Task·prompt·요약은 만들고, 쓰지 못한 파일로 init 을 안내하지 않는다
+    const fdir = join(ROOT, "story-eval-wbs-nowrite"); mkdirSync(fdir, { recursive: true }); writeFileSync(join(fdir, "plans"), "not a dir");
+    const fr = flowRun(["story-eval", "--out-dir", fdir, "--input", JSON.stringify({ source: "handoff", story: { title: "NoWrite Story" }, tasks: [
+      { notion_task_id: "f1", name: "쓰기 실패 1", status: "시작 전", issue_url: "https://github.com/o/demo/issues/521", base_branch: "dev" },
+      { notion_task_id: "f2", name: "쓰기 실패 2", status: "시작 전", issue_url: "https://github.com/o/demo/issues/522", base_branch: "dev" }] })]);
+    const fsum = JSON.parse(readFileSync(join(fdir, "summary.json"), "utf8")).tasks;
+    check("story-eval WBS: Plan 파일을 쓰지 못해도 story-eval 은 끝나고 Task 마다 error 로 남긴다", fr.code === 0 && fsum.length === 2 && fsum.every((t) => t.wbs.state === "error" && !!t.wbs.error && !t.wbs.plan_file && existsSync(t.prompt)) && existsSync(join(fdir, "summary.md")) && /\| error \|/.test(readFileSync(join(fdir, "summary.md"), "utf8")), fr.all + JSON.stringify(fsum.map((t) => t.wbs)));
+    const fp = readFileSync(fsum[0].prompt, "utf8");
+    check("story-eval WBS prompt: 파일을 쓰지 못했으면 init --file 을 안내하지 않는다", !/init --file/.test(fp) && /Do not register/.test(fp), fp);
+    // 기존 Plan(x1 만 있는 Plan)은 표준 Step(s1~s5 갱신·담당 분담)을 지시하지 않고 그 Plan 의 Step 을 따르라고 안내한다
+    check("story-eval WBS prompt: 기존 Plan 은 표준 s1~s7 대신 그 Plan 의 Step 을 따르라고 안내한다", /Step ids/.test(wp2) && !/in order s1 to s5/.test(wp2) && !/s6 .*s7.* belong to the main agent/.test(wp2) && /in order s1 to s5/.test(wp1), wp2);
+    // 경로에 $ 가 있어도 프롬프트의 셸 인자가 확장되지 않는다(작은따옴표)
+    const sdir = join(ROOT, "story-eval-wbs-$dollar'q");
+    const sr = flowRun(["story-eval", "--out-dir", sdir, "--input", JSON.stringify({ source: "handoff", story: { title: "Quote Story" }, tasks: [{ notion_task_id: "q1", name: "따옴표 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/531", base_branch: "dev" }] })]);
+    const sp = readFileSync(JSON.parse(readFileSync(join(sdir, "summary.json"), "utf8")).tasks[0].prompt, "utf8");
+    const initCmd = (sp.match(/init --file (.*?)` in it/) || [])[1] || "";
+    const sh = spawnSync("bash", ["-c", "printf %s " + initCmd], { encoding: "utf8" });
+    check("story-eval WBS prompt: 경로의 $·작은따옴표를 셸이 그대로 전달한다", sr.code === 0 && sh.stdout === join(sdir, "plans", readdirSync(join(sdir, "plans"))[0]), initCmd + "|" + sh.stdout);
     // story-herdr 는 같은 prompts 를 그대로 읽는다(WBS 절이 들어 있어도 동작)
     writeFileSync(HLOG, "");
     const hw = flowRun(["story-herdr", "--summary", join(wdir, "summary.json"), "--tasks", "w1"], herdrEnv);

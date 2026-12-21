@@ -55,7 +55,12 @@ node ~/.codex/scripts/ult-notion.mjs story-run [task-issue|handoff-json|notion-s
    ```bash
    node ~/.codex/scripts/ult-flow.mjs story-herdr --summary <output_dir>/summary.json [--tasks <issue#|task_id,...>]
    ```
-4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다.
+4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다. 이때 WBS의 s6·s7은 메인 에이전트가 직접 갱신합니다.
+   - review-cycle을 시작하기 전: `plan-status step start s6 --agent main`
+   - review-cycle이 clear(실제 결함 지적 반영 완료)로 끝났음을 확인한 뒤: `plan-status step done s6 --agent main`, 이어서 `plan-status step start s7 --agent main`
+   - 사용자 승인으로 머지가 끝났음을 확인한 뒤, worktree를 정리하기 **전에**: `plan-status step done s7 --agent main`
+   - 막히면 `plan-status step block <id> --type decision|dependency|external|error --reason "<사유>"`.
+   - 메인 단계의 WBS 갱신은 Task worktree 에서 한다(`node ~/.codex/scripts/plan-status.mjs`, Codex 는 `~/.codex`). 먼저 `show` 로 Plan 의 Step id 와 담당을 확인한다. 표준 Plan 이면 아래 명령을 쓰고, 다른 Plan(`existing`)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 쓴다.
 5. Story 안의 Task가 모두 완료되면(실행 요약의 `all_done`) Story status를 `완료`로 바꿉니다.
 
 Task 실행자는 반드시 지정된 Task worktree만 수정하고, Task PR은 `dev` 또는 repository default branch를 target으로 만들어야 합니다.

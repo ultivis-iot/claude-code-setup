@@ -376,7 +376,8 @@ const branchBase = (branch) => {
 // ---- WBS(plan-status) 등록 ----
 // 설치 루트(스크립트 위치의 위). 프롬프트의 plan-status 명령 경로와 활동 기준 판정에 쓴다.
 const INSTALL_ROOT = dirname(HERE);
-const shq = (p) => (/^[A-Za-z0-9_\/.:@%+=,~-]+$/.test(p) ? p : JSON.stringify(p));
+// 프롬프트에 넣는 셸 인자. 안전한 문자만이면 그대로, 아니면 작은따옴표로 감싸 $·`·\ 가 확장되지 않게 한다.
+const shq = (p) => (/^[A-Za-z0-9_\/.:@%+=,~-]+$/.test(p) ? p : `'${String(p).replace(/'/g, `'\\''`)}'`);
 const PLAN_STATUS_CLI = `node ${shq(join(INSTALL_ROOT, "scripts", "plan-status.mjs"))}`;
 // Hook 이 없는 Codex 설치본(.codex 또는 CODEX_HOME)은 파일 변경을 활동으로 본다(docs/references/plan-status.md 의 활동 기준).
 const sameDir = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return resolve(a) === resolve(b); } };
@@ -402,17 +403,30 @@ function standardTaskPlan(story, t) {
 }
 
 // Ready Task 의 Plan 을 plan 파일로 쓰고, Task worktree 가 있으면 plan-status 에 등록한다.
-// 이미 Plan 이 있으면(재실행·직접 등록) 덮어쓰지 않는다. 실패해도 story-eval 은 계속하고 state "error" 로 남긴다.
+// 이미 Plan 이 있으면(재실행·직접 등록) 덮어쓰지 않는다. Task 마다 실패를 격리해 story-eval 은 계속하고 state "error" 로 남긴다.
+// 에이전트가 직접 등록하면 안 되는 실패(Plan 파일 없음·worktree 가 Task 브랜치가 아님)는 no_manual 로 표시한다.
 function registerWbs(story, it, plansDir) {
-  const plan = standardTaskPlan(story, it);
-  const planFile = join(plansDir, `${taskRunId(it)}.json`);
-  mkdirSync(plansDir, { recursive: true });
-  writeFileSync(planFile, JSON.stringify(plan, null, 2) + "\n");
-  const wbs = { state: "pending", plan_file: planFile };
-  if (!it.worktree) return wbs;
+  const wbs = { state: "pending", plan_file: "" };
+  let plan;
+  try {
+    plan = standardTaskPlan(story, it);
+    const planFile = join(plansDir, `${taskRunId(it)}.json`);
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(planFile, JSON.stringify(plan, null, 2) + "\n");
+    wbs.plan_file = planFile;
+    if (!it.worktree) return wbs;
+  } catch (error) {
+    return { state: "error", plan_file: "", no_manual: true, error: `Plan 파일을 쓰지 못했습니다: ${String(error?.message || error)}` };
+  }
   try {
     if (!planStatus) throw new Error("plan-status 모듈이 설치돼 있지 않습니다");
     const worktree = realpathSync(it.worktree);
+    // wt-add 의 기존 worktree 재사용 판정과 같은 기준: 그 경로가 Task 브랜치의 worktree 일 때만 등록한다.
+    const actual = planStatus.currentBranch(worktree);
+    if (it.branch && actual !== it.branch) {
+      wbs.no_manual = true;
+      throw new Error(`worktree ${worktree} 의 브랜치(${actual || "unknown"})가 Task 브랜치(${it.branch})와 다릅니다`);
+    }
     const { dir } = planStatus.link(worktree);
     wbs.dir = dir;
     if (planStatus.currentPlan(dir)) { wbs.state = "existing"; return wbs; }
@@ -430,13 +444,30 @@ function wbsSection(t) {
   const w = t.wbs;
   if (!w) return "";
   const cmd = PLAN_STATUS_CLI;
-  const update = `Update Steps with \`${cmd} step start <id> --agent worker\` and \`${cmd} step done <id> --agent worker\` (run in the Task worktree): start each Step when you begin it and mark it done when it ends, in order s1 to s5. If you are blocked, run \`${cmd} step block <id> --type decision|dependency|external|error --reason "<reason>"\` and stop to ask. s6 (review-cycle) and s7 (merge) belong to the main agent; do not touch them.`;
-  const head = w.state === "registered" || w.state === "existing"
-    ? `The Task Plan is already registered in plan-status${w.state === "existing" ? " (an existing Plan was kept, not overwritten; read it with \`" + cmd + " show\` and follow its Steps)" : ""}. Plan file: ${w.plan_file}.`
-    : w.state === "error"
-      ? `Automatic registration failed (${w.error}). Fix the cause or register it yourself: in the Task worktree run \`${cmd} link\` if tmp/plan-status is missing, then \`${cmd} init --file ${shq(w.plan_file)}\`. Plan file: ${w.plan_file}.`
-      : `No worktree exists yet. After you create the Task worktree, run \`${cmd} init --file ${shq(w.plan_file)}\` in it (run \`${cmd} link\` first if tmp/plan-status is missing; use \`--activity files\` if your agent has no PostToolUse hook). Plan file: ${w.plan_file}.`;
-  return `\nWBS (plan-status):\n- ${head}\n- ${update}\n`;
+  const block = `If you are blocked, run \`${cmd} step block <id> --type decision|dependency|external|error --reason "<reason>"\` and stop to ask.`;
+  let lines;
+  if (w.state === "existing") {
+    // 이미 있는 Plan 은 표준 Plan 이 아닐 수 있다. Step id·담당·순서를 가정하지 않고 그 Plan 을 따른다.
+    lines = [
+      `An existing Plan was kept in plan-status (not overwritten). Read it first with \`${cmd} show\` (run in the Task worktree) and follow that Plan's own Step ids, dependencies and agents; do not assume the standard s1 to s7 Steps. Standard Plan file (not applied): ${w.plan_file}.`,
+      `Update only the Steps assigned to you with \`${cmd} step start <id> --agent worker\` and \`${cmd} step done <id> --agent worker\` (run in the Task worktree), in the Plan's order. Leave Steps assigned to the main agent (for example review-cycle and merge) alone. ${block}`,
+    ];
+  } else if (w.state === "error" && w.no_manual) {
+    lines = [
+      `Automatic WBS registration failed (${w.error}). Do not register a Plan yourself in this worktree; finish the Task work, and report this failure to the main agent in your result.`,
+    ];
+  } else {
+    const head = w.state === "registered"
+      ? `The Task Plan is already registered in plan-status. Plan file: ${w.plan_file}.`
+      : w.state === "error"
+        ? `Automatic registration failed (${w.error}). Fix the cause or register it yourself: in the Task worktree run \`${cmd} link\` if tmp/plan-status is missing, then \`${cmd} init --file ${shq(w.plan_file)}\`. Plan file: ${w.plan_file}.`
+        : `No worktree exists yet. After you create the Task worktree, run \`${cmd} init --file ${shq(w.plan_file)}\` in it (run \`${cmd} link\` first if tmp/plan-status is missing; use \`--activity files\` if your agent has no PostToolUse hook). Plan file: ${w.plan_file}.`;
+    lines = [
+      head,
+      `Update Steps with \`${cmd} step start <id> --agent worker\` and \`${cmd} step done <id> --agent worker\` (run in the Task worktree): start each Step when you begin it and mark it done when it ends, in order s1 to s5. ${block} s6 (review-cycle) and s7 (merge) belong to the main agent; do not touch them.`,
+    ];
+  }
+  return `\nWBS (plan-status):\n${lines.map((l) => "- " + l).join("\n")}\n`;
 }
 
 const promptFor = (story, t) => `You are a Task owner subagent. You are not alone in the codebase; do not revert changes made by others, and work only in your assigned worktree.
