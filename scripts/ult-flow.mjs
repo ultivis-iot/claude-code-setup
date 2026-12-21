@@ -21,7 +21,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, realpathSync, statSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,19 +125,19 @@ function defaultBase(repoPath) {
 function slugForRepoPath(p) {
   const u = git(["remote", "get-url", "origin"], p).out;
   if (!u) return "";
-  // https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r.git 모두 o/r 로
-  const m = u.match(/github\.com[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/);
+  // https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r.git 모두 o/r 로(호스트는 정확히 github.com)
+  const m = u.match(/^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:[^@/]+@)?github\.com[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/);
   return m ? m[1] : u.replace(/\.git$/, "");
 }
 
 function repoPathForSlug(slugStr) {
   const name = slugStr.split("/").pop();
   const top = git(["rev-parse", "--show-toplevel"]);
-  if (top.ok && slugForRepoPath(top.out) === slugStr) return top.out;
+  const same = (p) => slugForRepoPath(p).toLowerCase() === slugStr.toLowerCase();
+  if (top.ok && same(top.out)) return top.out;
   const roots = [worktreeRoot(), join(homedir(), "Git")];
-  for (const r of roots) {
-    const c = join(r, name);
-    if (existsSync(c) && git(["rev-parse", "--show-toplevel"], c).ok && slugForRepoPath(c) === slugStr) return c;
+  for (const r of roots) for (const c of new Set([join(r, name), join(r, name.toLowerCase())])) {
+    if (existsSync(c) && git(["rev-parse", "--show-toplevel"], c).ok && same(c)) return c;
   }
   return "";
 }
@@ -414,6 +414,9 @@ function registerWbs(story, it, plansDir) {
   try {
     plan = standardTaskPlan(story, it);
     const planFile = join(plansDir, `${taskRunId(it)}.json`);
+    // 출력 디렉터리 밖으로 새지 않게 plans 디렉터리와 Plan 파일이 심볼릭 링크면 쓰지 않는다
+    const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+    if (isLink(plansDir) || isLink(planFile)) throw new Error("심볼릭 링크입니다");
     mkdirSync(plansDir, { recursive: true });
     writeFileSync(planFile, JSON.stringify(plan, null, 2) + "\n");
     wbs.plan_file = planFile;
@@ -541,7 +544,11 @@ cmds["story-eval"] = ({ opt }) => {
     const num = issueNumFromUrl(issueUrl);
     const repo = t.repo || repoFromIssueUrl(issueUrl) || story.github_repo || "";
     // 브랜치·worktree 탐색은 Task 저장소의 로컬 체크아웃에서 한다(호출 위치가 다른 저장소일 수 있다). 저장소를 모르면 호출 위치.
-    const repoDir = repo ? repoPathForSlug(repo) : process.cwd();
+    // 경로·브랜치가 handoff 에 다 있으면 찾지 않는다. 찾다가 실패(검색 루트 생성 불가 등)해도 이 Task 는 "찾지 못함"으로 두고 평가를 계속한다.
+    const needLookup = !t.branch || !(t.worktree && existsSync(t.worktree));
+    let repoDir = "";
+    if (!repo) repoDir = process.cwd();
+    else if (needLookup) { try { repoDir = repoPathForSlug(repo); } catch { repoDir = ""; } }
     const branch = t.branch || (repoDir ? branchForIssue(num, repoDir) : "");
     const base = t.base_branch || branchBase(branch);
     // handoff 의 경로가 사라졌으면(삭제·이동) 오래된 경로를 쓰지 않고 Task 저장소에서 브랜치로 다시 찾는다. 없으면 빈 값(= worktree 없음).

@@ -800,6 +800,31 @@ ok({ type: "ok" });
     const xs = JSON.parse(readFileSync(join(xdir, "summary.json"), "utf8")).tasks;
     check("story-eval WBS: worktree 하위 디렉터리는 등록하지 않는다", xs[0].wbs.state === "error" && xs[0].wbs.no_manual === true && !existsSync(join(wbsS, "sub", "tmp", "plan-status")) && !existsSync(join(wbsS, "tmp", "plan-status")), JSON.stringify(xs[0].wbs));
     check("story-eval WBS: 사라진 경로는 Task 저장소(ssh:// origin)에서 브랜치의 worktree 를 다시 찾아 등록한다", xs[1].wbs.state === "registered" && realpathSync(xs[1].worktree) === realpathSync(join(ROOT, "other-wt")), JSON.stringify([xs[1].wbs, xs[1].worktree]));
+    // origin 호스트가 github.com 이 아니면(mirror-github.com 등) 같은 owner/repo 로 보지 않는다
+    const spoofRepo = join(ROOT, "spoof-repo");
+    mkdirSync(spoofRepo, { recursive: true });
+    for (const a of [["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://mirror-github.com/spoof/repo.git"], ["commit", "-q", "--allow-empty", "-m", "i"], ["worktree", "add", "-q", "-b", "wbs-sp", join(ROOT, "spoof-wt")]]) {
+      const g = spawnSync("git", ["-C", spoofRepo, ...a], { encoding: "utf8", env: gitEnv }); if (g.status !== 0) throw new Error("spoof repo: " + a.join(" ") + g.stderr);
+    }
+    // 저장소 이름 대소문자 표기가 달라도 Task 저장소를 찾고, 검색 루트를 만들 수 없어도(AX_DIR) 다른 Task 와 요약은 만든다
+    const yDir = join(ROOT, "story-eval-wbs-y");
+    const yr = flowRun(["story-eval", "--out-dir", yDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Y Story" }, tasks: [
+      { notion_task_id: "y1", name: "가짜 호스트", status: "시작 전", issue_url: "https://github.com/spoof/repo/issues/561", repo: "spoof/repo", branch: "wbs-sp", base_branch: "dev", worktree: join(ROOT, "spoof-wt") },
+      { notion_task_id: "y3", name: "경로·브랜치 있는 Task", status: "시작 전", issue_url: "https://github.com/other/repo/issues/563", repo: "other/repo", branch: "wbs-o", base_branch: "dev", worktree: join(ROOT, "other-wt") }] })], { AX_DIR: "/dev/null/ax", HOME });
+    const ys = JSON.parse(readFileSync(join(yDir, "summary.json"), "utf8")).tasks;
+    const y2Dir = join(ROOT, "story-eval-wbs-y2");
+    flowRun(["story-eval", "--out-dir", y2Dir, "--input", JSON.stringify({ source: "handoff", story: { title: "Y2 Story" }, tasks: [
+      { notion_task_id: "y2", name: "대소문자 다른 저장소", status: "시작 전", issue_url: "https://github.com/Other/Repo/issues/562", repo: "Other/Repo", branch: "wbs-o", base_branch: "dev", worktree: join(ROOT, "other-wt-moved") }] })]);
+    ys.splice(1, 0, JSON.parse(readFileSync(join(y2Dir, "summary.json"), "utf8")).tasks[0]);
+    check("story-eval WBS: github.com 이 아닌 호스트의 origin 은 Task 저장소로 인정하지 않는다", ys[0].wbs.state === "error" && ys[0].wbs.no_manual === true && !existsSync(join(ROOT, "spoof-wt", "tmp", "plan-status")), JSON.stringify(ys[0].wbs) + yr.all);
+    check("story-eval WBS: 저장소 이름 대소문자가 달라도 Task 저장소에서 worktree 를 찾는다", ["registered", "existing"].includes(ys[1].wbs.state) && ys[1].worktree && realpathSync(ys[1].worktree) === realpathSync(join(ROOT, "other-wt")), JSON.stringify([ys[1].wbs, ys[1].worktree]));
+    check("story-eval WBS: 경로·브랜치가 있으면 저장소 검색(검색 루트 생성 실패 포함)과 무관하게 평가를 끝낸다", yr.code === 0 && ys[2].wbs.state === "existing" && ys.length === 3, yr.all);
+    // plans 디렉터리나 Plan 파일이 심볼릭 링크면 따라 쓰지 않는다
+    const lnDir = join(ROOT, "story-eval-wbs-link"), lnTarget = join(ROOT, "link-target"); mkdirSync(lnDir, { recursive: true }); mkdirSync(lnTarget, { recursive: true });
+    symlinkSync(lnTarget, join(lnDir, "plans"));
+    flowRun(["story-eval", "--out-dir", lnDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Link Story" }, tasks: [{ notion_task_id: "k1", name: "링크 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/571", base_branch: "dev" }] })]);
+    const ks = JSON.parse(readFileSync(join(lnDir, "summary.json"), "utf8")).tasks[0];
+    check("story-eval WBS: plans 가 심볼릭 링크면 쓰지 않고 error 로 남긴다", ks.wbs.state === "error" && ks.wbs.no_manual === true && readdirSync(lnTarget).length === 0, JSON.stringify(ks.wbs));
     // 기존 Plan 프롬프트는 BLOCKED·FAILED Step 의 재개 방법도 안내한다
     check("story-eval WBS prompt: 기존 Plan 의 BLOCKED·FAILED Step 재개 방법을 안내한다", /BLOCKED/.test(wp2) && /FAILED/.test(wp2), wp2);
     // story-herdr 는 WBS 등록이 확정 실패한 Task(no_manual)의 세션을 열지 않는다
