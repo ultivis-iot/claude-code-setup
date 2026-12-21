@@ -707,11 +707,61 @@ ok({ type: "ok" });
     const hk = flowRun(["story-herdr", "--summary", join(linkDir, "summary.json")], herdrEnv);
     const kCalls = readFileSync(HLOG, "utf8");
     check("story-herdr: 심볼릭 링크로 prompts 폴더 밖을 가리키는 prompt 는 보내지 않는다", hk.code === 1 && /prompts 폴더 밖/.test(hk.json?.tasks?.[0]?.error || "") && !/"agent","prompt"/.test(kCalls), hk.all + kCalls);
+    // story-eval: Ready Task 마다 WBS(plan-status) 등록 — 실제 git worktree 와 임시 PLAN_STATUS_STORE 를 쓴다
+    process.env.PLAN_STATUS_STORE = join(ROOT, "plan-status-store"); // 시험 프로세스의 직접 호출도 사용자의 ~/.local/share/plan-status 를 건드리지 않게
+    const psLib = await import(pathToFileURL(join(INSTALLED, "scripts", "lib", "plan-status.mjs")).href);
+    const mkWt = (name, branch) => { const p = join(ROOT, name); const r = spawnSync("git", ["-C", REPO, "worktree", "add", "-q", "-b", branch, p], { encoding: "utf8" }); if (r.status !== 0) throw new Error("worktree add: " + r.stderr); return p; };
+    const wbsA = mkWt("wbs-a", "wbs-a"), wbsB = mkWt("wbs-b", "wbs-b"), wbsC = mkWt("wbs-c", "wbs-c"), plain = join(ROOT, "wbs-plain"); mkdirSync(plain, { recursive: true });
+    // B 는 사용자가 먼저 다른 Plan 을 등록해 둔 worktree
+    const bDir = psLib.link(wbsB).dir;
+    psLib.initPlan(bDir, { intent: "사용자가 직접 등록", steps: [{ id: "x1", title: "직접" }] }, new Date(), { worktree: realpathSync(wbsB), branch: "wbs-b" });
+    const wdir = join(ROOT, "story-eval-wbs");
+    const wInput = { source: "handoff", story: { title: "WBS Story" }, tasks: [
+      { notion_task_id: "w1", name: "등록 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/501", base_branch: "dev", worktree: wbsA },
+      { notion_task_id: "w2", name: "기존 Plan Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/502", base_branch: "dev", worktree: wbsB },
+      { notion_task_id: "w3", name: "worktree 없는 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/503", base_branch: "dev" },
+      { notion_task_id: "w4", name: "막힌 Task", status: "시작 전", issue_url: "", worktree: wbsC, parent_task_ids: ["nope"], parents: [] },
+      { notion_task_id: "w5", name: "끝난 Task", status: "완료", issue_url: "", worktree: wbsC },
+      { notion_task_id: "w6", name: "등록 실패 Task", status: "시작 전", issue_url: "", worktree: plain },
+    ] };
+    const wr1 = flowRun(["story-eval", "--out-dir", wdir, "--input", JSON.stringify(wInput)]);
+    const wsum = JSON.parse(readFileSync(join(wdir, "summary.json"), "utf8"));
+    const wt = (id) => wsum.tasks.find((t) => t.task_id === id);
+    const planA = psLib.currentPlan(wt("w1").wbs?.dir || join(ROOT, "none"));
+    check("story-eval WBS: worktree 가 있는 Ready Task 는 표준 Plan 으로 등록한다(story·task·Step)", wr1.code === 0 && wt("w1").wbs.state === "registered" && planA?.story === "WBS Story" && planA.task.title === "등록 Task" && planA.task.issue_url === "https://github.com/o/demo/issues/501" && /^등록 Task — .*dev/.test(planA.intent)
+      && planA.steps.map((s) => s.id).join() === "s1,s2,s3,s4,s5,s6,s7" && planA.steps.slice(0, 5).every((s) => s.agent === "worker") && planA.steps.slice(5).every((s) => s.agent === "main") && planA.steps.every((s, i) => JSON.stringify(s.depends_on) === JSON.stringify(i ? ["s" + i] : [])), wr1.all + JSON.stringify(wt("w1").wbs));
+    check("story-eval WBS: Plan JSON 을 plans/<taskRunId>.json 으로 쓰고 tmp/plan-status 를 연결한다", existsSync(wt("w1").wbs.plan_file) && wt("w1").wbs.plan_file.startsWith(join(wdir, "plans")) && JSON.parse(readFileSync(wt("w1").wbs.plan_file, "utf8")).steps.length === 7 && existsSync(join(wbsA, "tmp", "plan-status")) && wt("w1").wbs.dir.startsWith(join(ROOT, "plan-status-store")), wr1.all);
+    check("story-eval WBS: Claude 설치본은 활동 기준 hook", psLib.activitySource(wt("w1").wbs.dir) === "hook", wr1.all);
+    check("story-eval WBS: 이미 Plan 이 있으면 덮어쓰지 않고 existing", wt("w2").wbs.state === "existing" && psLib.currentPlan(bDir).intent === "사용자가 직접 등록" && psLib.planFiles(bDir).length === 1 && existsSync(wt("w2").wbs.plan_file), wr1.all);
+    check("story-eval WBS: worktree 가 없으면 pending + plan 파일 생성", wt("w3").wbs.state === "pending" && existsSync(wt("w3").wbs.plan_file) && !wt("w3").wbs.dir, JSON.stringify(wt("w3").wbs));
+    check("story-eval WBS: Ready 가 아닌 Task(Blocked·Done)는 등록하지 않는다", wt("w4").state === "Blocked" && wt("w5").state === "Done" && !wt("w4").wbs && !wt("w5").wbs && !existsSync(join(wbsC, "tmp", "plan-status")) && readdirSync(join(wdir, "plans")).length === 4, wr1.all + readdirSync(join(wdir, "plans")));
+    check("story-eval WBS: 등록 실패는 story-eval 을 멈추지 않고 error 로 기록한다", wr1.code === 0 && wt("w6").state === "Ready" && wt("w6").wbs.state === "error" && !!wt("w6").wbs.error && existsSync(wt("w6").wbs.plan_file) && existsSync(wt("w6").prompt), JSON.stringify(wt("w6").wbs));
+    const readyJson = JSON.parse(readFileSync(join(wdir, "ready-tasks.json"), "utf8"));
+    const wmd = readFileSync(join(wdir, "summary.md"), "utf8");
+    check("story-eval WBS: ready-tasks.json·summary.md 에 WBS 상태(열은 맨 끝에 추가)", readyJson.find((t) => t.task_id === "w1").wbs.state === "registered" && / Parents \| WBS \|\n/.test(wmd) && /\| Ready \| 등록 Task \| sonnet \| - \|.* \| - \| registered \|/.test(wmd) && /\| existing \|/.test(wmd) && /\| pending \|/.test(wmd) && /\| error \|/.test(wmd) && /\| Blocked \| 막힌 Task .* \| - \|\n/.test(wmd), wmd);
+    const wp1 = readFileSync(wt("w1").prompt, "utf8"), wp3 = readFileSync(wt("w3").prompt, "utf8"), wp2 = readFileSync(wt("w2").prompt, "utf8");
+    check("story-eval WBS prompt: 등록됨 + Step 갱신 명령·plan_file·s6/s7 은 main", /WBS \(plan-status\)/.test(wp1) && /already registered/.test(wp1) && wp1.includes(wt("w1").wbs.plan_file) && wp1.includes(join(INSTALLED, "scripts", "plan-status.mjs") + " step start <id> --agent worker") && /step done <id> --agent worker/.test(wp1) && /step block <id> --type decision\|dependency\|external\|error --reason/.test(wp1) && /s6 .*s7.* belong to the main agent/.test(wp1), wp1);
+    check("story-eval WBS prompt: 기존 Plan 은 그대로 따르고, worktree 없으면 init --file 안내", /existing Plan was kept/.test(wp2) && /No worktree exists yet/.test(wp3) && wp3.includes("init --file " + wt("w3").wbs.plan_file), wp2 + wp3);
+    // 다시 실행해도 등록한 Plan 을 덮어쓰지 않는다
+    const planBefore = psLib.currentPlan(wt("w1").wbs.dir);
+    const wr2 = flowRun(["story-eval", "--out-dir", wdir, "--input", JSON.stringify(wInput)]);
+    const wsum2 = JSON.parse(readFileSync(join(wdir, "summary.json"), "utf8"));
+    check("story-eval WBS: 재실행은 existing 이고 Plan 을 바꾸지 않는다", wr2.code === 0 && wsum2.tasks.find((t) => t.task_id === "w1").wbs.state === "existing" && JSON.stringify(psLib.currentPlan(wt("w1").wbs.dir)) === JSON.stringify(planBefore), wr2.all);
+    // story-herdr 는 같은 prompts 를 그대로 읽는다(WBS 절이 들어 있어도 동작)
+    writeFileSync(HLOG, "");
+    const hw = flowRun(["story-herdr", "--summary", join(wdir, "summary.json"), "--tasks", "w1"], herdrEnv);
+    const hwPrompt = readFileSync(HLOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((c) => c[0] === "agent" && c[1] === "prompt");
+    check("story-herdr: WBS 절이 든 prompt 도 그대로 전달한다", hw.code === 0 && hw.json?.started === 1 && hwPrompt?.[3] === readFileSync(wt("w1").prompt, "utf8") && /WBS \(plan-status\)/.test(hwPrompt?.[3] || ""), hw.all);
+
     // Codex 설치본(~/.codex/scripts)은 ~/.codex/notion-cache 를 쓴다 (예전 bash workflow-env.sh 와 같은 규칙)
     const codexScripts = join(HOME, ".codex", "scripts");
     mkdirSync(join(codexScripts, "lib"), { recursive: true });
     cpSync(join(INSTALLED, "scripts"), codexScripts, { recursive: true });
     const cx = await new Promise((resolve) => { const p = spawn(process.execPath, [join(codexScripts, "ult-notion.mjs"), "cache-refresh", "--quiet"], { env: baseEnv(), cwd: REPO }); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", (c) => resolve({ c, o })); });
+    // Codex 설치본은 활동 기준 files, 프롬프트의 plan-status 경로도 ~/.codex 기준
+    const cxe = spawnSync(process.execPath, [join(codexScripts, "ult-flow.mjs"), "story-eval", "--out-dir", join(ROOT, "story-eval-wbs-codex"), "--input", JSON.stringify({ source: "handoff", story: { title: "Codex Story" }, tasks: [{ notion_task_id: "cx1", name: "Codex Task", status: "시작 전", issue_url: "", base_branch: "dev", worktree: wbsC }] })], { cwd: REPO, env: baseEnv(), encoding: "utf8" });
+    const cxs = JSON.parse(readFileSync(join(ROOT, "story-eval-wbs-codex", "summary.json"), "utf8")).tasks[0];
+    check("story-eval WBS: Codex 설치본은 활동 기준 files, 프롬프트는 ~/.codex 의 plan-status 를 가리킨다", cxe.status === 0 && cxs.wbs.state === "registered" && psLib.activitySource(cxs.wbs.dir) === "files" && readFileSync(cxs.prompt, "utf8").includes(join(HOME, ".codex", "scripts", "plan-status.mjs")), cxe.stdout + cxe.stderr + JSON.stringify(cxs.wbs));
     check("Codex 설치본은 ~/.codex/notion-cache 에 cache 를 만든다", cx.c === 0 && /^DONE:/m.test(cx.o) && existsSync(join(HOME, ".codex", "notion-cache", "members.json")), cx.o);
     // 토큰이 없으면 설치기를 막지 않도록 SKIP 으로 끝나고 종료 코드 0
     const nt = await new Promise((resolve) => { const p = spawn(process.execPath, [CLI, "cache-refresh", "--quiet"], { env: { ...baseEnv(), NOTION_TOKEN: "", HOME: join(ROOT, "nohome"), USERPROFILE: join(ROOT, "nohome") }, cwd: REPO }); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", (c) => resolve({ c, o })); });

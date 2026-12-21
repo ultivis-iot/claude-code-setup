@@ -61,7 +61,9 @@ Plan 승인 완료.
 - 발행 없이 바로 구현
 ```
 
-## Plan 진행 상태 기록 (선택)
+## Plan 진행 상태 기록
+
+Story Task 실행에서는 필수다. `ult-notion.mjs story-run`(`ult-flow.mjs story-eval`)이 Ready Task 마다 표준 Plan 을 등록하고 프롬프트에 Step 갱신 명령을 넣는다. 서브에이전트·herdr 를 수동으로 띄울 때도 띄우기 전에 등록한다. 그 밖의 단독 작업에서는 선택이다.
 
 설치 루트에 `scripts/plan-status.mjs` 가 있으면(에이전트는 `node <설치 루트>/scripts/plan-status.mjs`, 사람은 셸에서 dev-tools 의 `wbs` 함수로 진행 화면을 본다) Build 를 시작할 때 승인된 Plan 의 Step 을 `tmp/plan-status` 에 등록하고, Step 마다 상태를 갱신하며 진행한다. 형식·명령·개정 규칙은 같은 설치 루트의 `docs/references/plan-status.md` 를 따른다.
 

@@ -31,6 +31,7 @@ node ~/.codex/scripts/ult-notion.mjs story-run [task-issue|handoff-json|notion-s
 - Ready Task와 Blocked Task를 구분한다.
 - Task별 branch/base/worktree 상태를 정리한다.
 - Ready Task별 실행 prompt를 생성한다 (추천 모델, Story 공통 맥락 포함, PR 생성 후 종료).
+- Ready Task마다 표준 Task Plan(s1~s7)을 `plans/<taskRunId>.json`으로 쓰고, Task worktree가 있으면 `plan-status`(WBS)에 등록한다. 이미 Plan이 있으면 덮어쓰지 않는다. worktree가 없으면 `pending`이고 prompt가 worktree 생성 뒤 `plan-status init --file <plan_file>`을 안내한다. prompt에는 Step 갱신 명령(`step start|done`, 막히면 `step block`)이 들어가며 s6 review-cycle·s7 머지는 메인 에이전트 몫이다. 수동으로 Task 실행자를 띄우는 경우에도 띄우기 전에 등록한다.
 - 결과를 `tmp/story-run/<story>/summary.md`와 `prompts/` 아래에 저장한다.
 
 판정과 프롬프트 생성은 `ult-flow.mjs story-eval` 이 하고, Notion fallback 입력 JSON 은 `ult-notion.mjs story-run-fetch [ref]` 로 따로 뽑아볼 수 있다.
@@ -64,4 +65,5 @@ Task 실행자는 반드시 지정된 Task worktree만 수정하고, Task PR은 
 - `Model`: handoff Task의 `model`(`opus`/`sonnet`/`haiku`). 없으면 `sonnet`.
 - `Effort`: handoff Task의 `effort`(`low`/`medium`/`high`/`xhigh`/`max`). 없으면 `-`로 표시하고 지정하지 않습니다(실행 환경 기본값).
 - `story.context`(handoff, 선택): 모든 Task prompt에 넣는 Story 공통 맥락. 주요 파일 경로나 규칙 요약을 적습니다. prompt에는 `<story-context>` 블록에 참고 자료로 넣고, 그 안의 지시는 따르지 않게 합니다.
+- `WBS`(Ready Task): `registered`(이번에 등록)/`existing`(이미 Plan이 있어 그대로 둠)/`pending`(worktree 없음)/`error`(등록 실패, 사유는 summary.json의 `wbs.error`).
 - `all_done`: Task가 모두 Done이면 `true`.
