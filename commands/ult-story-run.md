@@ -57,7 +57,7 @@ node ~/.codex/scripts/ult-notion.mjs story-run [task-issue|handoff-json|notion-s
    node ~/.claude/scripts/ult-flow.mjs story-herdr --summary <output_dir>/summary.json [--tasks <issue#|task_id,...>]
    ```
 4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다. 이때 WBS의 s6·s7은 메인 에이전트가 직접 갱신합니다. 명령은 Task worktree에서 `node ~/.claude/scripts/plan-status.mjs`(Codex는 `~/.codex`)로 실행하고, 아래 `plan-status`는 그 명령입니다.
-   - 먼저 Task worktree(실행 요약의 Worktree)가 그 PR의 것인지 확인합니다: `gh pr view <PR> --json headRepository,headRepositoryOwner,headRefName` 의 head 저장소·브랜치가 worktree 의 `origin`(포크면 그 포크의 remote)·현재 브랜치와 같아야 합니다. 같지 않거나 확인할 수 없으면 그 worktree 에는 쓰지 않습니다.
+   - 먼저 Task worktree(실행 요약의 Worktree)가 그 PR의 것인지 확인합니다: `gh pr view <PR> --json headRepository,headRepositoryOwner,headRefName` 의 head 저장소·브랜치가 worktree 의 현재 브랜치와 그 브랜치가 추적하는 remote(`git config branch.<브랜치>.remote` 의 URL)의 저장소·이름과 모두 같아야 합니다(다른 remote 가 따로 등록돼 있어도 추적 remote 만 봅니다). 같지 않거나 확인할 수 없으면 그 worktree 에는 쓰지 않습니다.
    - `plan-status show`로 Plan 의 Step id·담당·상태를 확인합니다. Plan이 `existing`(표준이 아님)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 씁니다.
    - Plan이 없거나(이 기능 도입 전에 연 PR 등 `Review` 상태라 WBS 등록 대상이 아니었던 Task), s6 의 선행 Step 이 DONE 이 아니면(작업자가 기록 전에 끝남) 상태를 추정해 기록하지 않습니다. 그 Task 의 WBS 갱신은 건너뛰고 사용자에게 알려 판단을 받습니다(작업자가 진행 중으로 남긴 Step 은 작업자 세션에서 마무리).
    - review-cycle을 시작하기 전: `plan-status step start s6 --agent main`
