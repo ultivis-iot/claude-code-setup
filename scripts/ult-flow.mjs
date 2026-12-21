@@ -125,7 +125,9 @@ function defaultBase(repoPath) {
 function slugForRepoPath(p) {
   const u = git(["remote", "get-url", "origin"], p).out;
   if (!u) return "";
-  return u.replace(/^git@github\.com:/, "").replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "");
+  // https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r.git 모두 o/r 로
+  const m = u.match(/github\.com[:/]+([^/]+\/[^/]+?)(?:\.git)?\/?$/);
+  return m ? m[1] : u.replace(/\.git$/, "");
 }
 
 function repoPathForSlug(slugStr) {
@@ -351,17 +353,18 @@ const issueState = (url) => {
   const r = gh(["issue", "view", num, "--repo", repo, "--json", "state", "--jq", ".state"]);
   return r.ok ? r.out : "";
 };
-const branchForIssue = (num) => {
+// cwd: Task 저장소의 로컬 체크아웃(없으면 호출 위치의 저장소)
+const branchForIssue = (num, cwd) => {
   if (!num) return "";
-  const cur = git(["branch", "--show-current"]).out;
+  const cur = git(["branch", "--show-current"], cwd).out;
   const re = new RegExp(`^${num}($|[-_/])`);
   if (re.test(cur)) return cur;
-  return git(["branch", "--format=%(refname:short)"]).out.split(/\r?\n/).find((b) => re.test(b)) || "";
+  return git(["branch", "--format=%(refname:short)"], cwd).out.split(/\r?\n/).find((b) => re.test(b)) || "";
 };
-const worktreeForBranch = (branch) => {
+const worktreeForBranch = (branch, cwd) => {
   if (!branch) return "";
   let wt = "";
-  for (const l of git(["worktree", "list", "--porcelain"]).out.split(/\r?\n/)) {
+  for (const l of git(["worktree", "list", "--porcelain"], cwd).out.split(/\r?\n/)) {
     if (l.startsWith("worktree ")) wt = l.slice(9);
     if (l === `branch refs/heads/${branch}`) return wt;
   }
@@ -429,6 +432,8 @@ function registerWbs(story, it, plansDir) {
     const expected = it.branch || (num && new RegExp(`^${num}($|[-_/])`).test(actual) ? actual : "");
     if (!expected) refuse(`Task 브랜치를 알 수 없어 worktree ${worktree} 를 확인할 수 없습니다`);
     if (actual !== expected) refuse(`worktree ${worktree} 의 브랜치(${actual || "unknown"})가 Task 브랜치(${expected})와 다릅니다`);
+    const top = git(["rev-parse", "--show-toplevel"], worktree);
+    if (!top.ok || !top.out || !sameDir(top.out, worktree)) refuse(`${worktree} 는 worktree 루트가 아닙니다(${top.out || "git 저장소 아님"})`);
     const wtRepo = slugForRepoPath(worktree);
     if (!it.repo || !wtRepo) refuse(`Task 저장소(${it.repo || "unknown"})와 worktree 저장소(${wtRepo || "unknown"})를 확인할 수 없습니다`);
     if (wtRepo.toLowerCase() !== it.repo.toLowerCase()) refuse(`worktree ${worktree} 의 저장소(${wtRepo})가 Task 저장소(${it.repo})와 다릅니다`);
@@ -455,7 +460,7 @@ function wbsSection(t) {
     // 이미 있는 Plan 은 표준 Plan 이 아닐 수 있다. Step id·담당·순서를 가정하지 않고 그 Plan 을 따른다.
     lines = [
       `An existing Plan was kept in plan-status (not overwritten). Read it first with \`${cmd} show\` (run in the Task worktree) and follow that Plan's own Step ids, dependencies, agents and states; do not assume the standard s1 to s7 Steps. Standard Plan file (not applied): ${w.plan_file}.`,
-      `Resume from the Plan's current state: skip Steps that are DONE, finish an IN_PROGRESS Step by continuing its work (do not start it again), and start the next PENDING Step whose dependencies are DONE. Use \`${cmd} step start <id>\` and \`${cmd} step done <id>\` (run in the Task worktree) without \`--agent\`, so each Step keeps the agent the Plan defines. Update only the Steps for the Task owner's work (up to creating the Task PR); leave Steps assigned to the main agent (for example review-cycle and merge) alone. If you are blocked, run \`${cmd} step block <id> --type decision|dependency|external|error --reason "<reason>"\` and stop to ask.`,
+      `Resume from the Plan's current state: skip Steps that are DONE, finish an IN_PROGRESS Step by continuing its work (do not start it again), and start the next PENDING Step whose dependencies are DONE. If a Step is BLOCKED or FAILED and its cause is resolved, run \`${cmd} step start <id>\` on it again and finish it before starting any Step that depends on it. Use \`${cmd} step start <id>\` and \`${cmd} step done <id>\` (run in the Task worktree) without \`--agent\`, so each Step keeps the agent the Plan defines. Update only the Steps for the Task owner's work (up to creating the Task PR); leave Steps assigned to the main agent (for example review-cycle and merge) alone. If you are blocked, run \`${cmd} step block <id> --type decision|dependency|external|error --reason "<reason>"\` and stop to ask.`,
     ];
   } else if (w.state === "error" && w.no_manual) {
     lines = [
@@ -535,10 +540,12 @@ cmds["story-eval"] = ({ opt }) => {
     const issueUrl = t.issue_url || "";
     const num = issueNumFromUrl(issueUrl);
     const repo = t.repo || repoFromIssueUrl(issueUrl) || story.github_repo || "";
-    const branch = t.branch || branchForIssue(num);
+    // 브랜치·worktree 탐색은 Task 저장소의 로컬 체크아웃에서 한다(호출 위치가 다른 저장소일 수 있다). 저장소를 모르면 호출 위치.
+    const repoDir = repo ? repoPathForSlug(repo) : process.cwd();
+    const branch = t.branch || (repoDir ? branchForIssue(num, repoDir) : "");
     const base = t.base_branch || branchBase(branch);
-    // handoff 의 경로가 사라졌으면(삭제·이동) 오래된 경로를 쓰지 않고 브랜치로 다시 찾는다. 없으면 빈 값(= worktree 없음).
-    const worktree = (t.worktree && existsSync(t.worktree)) ? t.worktree : worktreeForBranch(branch);
+    // handoff 의 경로가 사라졌으면(삭제·이동) 오래된 경로를 쓰지 않고 Task 저장소에서 브랜치로 다시 찾는다. 없으면 빈 값(= worktree 없음).
+    const worktree = (t.worktree && existsSync(t.worktree)) ? t.worktree : (repoDir ? worktreeForBranch(branch, repoDir) : "");
 
     // parent 평가
     let parentReady = true, parentSummary = "";
@@ -630,6 +637,7 @@ const herdrErr = (r) => r.err || r.out || (r.status === null ? "herdr 를 실행
 function startHerdrTask(it, promptDir) {
   const agent = taskRunId(it);
   const res = { task: it.name, issue_url: it.issue_url, model: taskModel(it.model), effort: taskEffort(it.effort), worktree: it.worktree, agent, ok: false };
+  if (it.wbs?.no_manual) return { ...res, error: `WBS 등록이 실패해 시작하지 않습니다: ${it.wbs.error || ""}` };
   if (!it.worktree) return { ...res, error: "Task worktree 가 없습니다" };
   if (!it.prompt || !existsSync(it.prompt)) return { ...res, error: "Task prompt 파일이 없습니다" };
   let promptReal = "", promptDirReal = promptDir;

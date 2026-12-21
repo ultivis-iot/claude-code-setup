@@ -57,8 +57,9 @@ node ~/.codex/scripts/ult-notion.mjs story-run [task-issue|handoff-json|notion-s
    node ~/.claude/scripts/ult-flow.mjs story-herdr --summary <output_dir>/summary.json [--tasks <issue#|task_id,...>]
    ```
 4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다. 이때 WBS의 s6·s7은 메인 에이전트가 직접 갱신합니다. 명령은 Task worktree에서 `node ~/.claude/scripts/plan-status.mjs`(Codex는 `~/.codex`)로 실행하고, 아래 `plan-status`는 그 명령입니다.
-   - 먼저 `plan-status show`로 Plan 의 Step id·담당·상태를 확인합니다. Plan이 `existing`(표준이 아님)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 씁니다.
-   - Plan이 없으면(이 기능 도입 전에 연 PR 등 `Review` 상태로 분류돼 WBS 등록 대상이 아니었던 Task) 리뷰를 시작하기 전에 복구합니다: 실행 요약의 `plans/<taskRunId>.json`(없으면 같은 형식의 표준 Plan)을 `plan-status init --file <plan_file>`로 등록하고, 실제로 끝난 s1~s5 를 확인해 Step마다 `step start <id>` → `step done <id> --note "복구: PR 생성 완료"`로 기록한 뒤 s6 을 시작합니다. 끝나지 않은 Step이 있으면 s6 을 시작하지 않습니다.
+   - 먼저 Task worktree(실행 요약의 Worktree)의 현재 브랜치가 그 PR의 head 브랜치와 같은지 확인한 뒤 `plan-status show`로 Plan 의 Step id·담당·상태를 확인합니다. Plan이 `existing`(표준이 아님)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 씁니다.
+   - Plan이 없으면(이 기능 도입 전에 연 PR 등 `Review` 상태로 분류돼 WBS 등록 대상이 아니었던 Task) 소급 등록하지 않고 그 Task 의 WBS 갱신을 건너뛴 뒤 사용자에게 알립니다.
+   - Plan은 있는데 s6 선행 Step(s1~s5)이 DONE 이 아니면(작업자가 PR 생성 뒤 기록 전에 끝난 경우) PR이 이미 열려 있음을 확인하고, 해당 Step 을 `step start <id>` → `step done <id> --note "복구: PR 생성 확인"` 순서로 기록한 뒤 s6 을 시작합니다.
    - review-cycle을 시작하기 전: `plan-status step start s6 --agent main`
    - review-cycle이 clear(실제 결함 지적 반영 완료)로 끝났음을 확인한 뒤: `plan-status step done s6 --agent main`, 이어서 `plan-status step start s7 --agent main`
    - 사용자 승인으로 머지가 끝났음을 확인한 뒤, worktree를 정리하기 **전에**: `plan-status step done s7 --agent main`
