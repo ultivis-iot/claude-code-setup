@@ -135,7 +135,9 @@ function repoPathForSlug(slugStr) {
   const top = git(["rev-parse", "--show-toplevel"]);
   const same = (p) => slugForRepoPath(p).toLowerCase() === slugStr.toLowerCase();
   if (top.ok && same(top.out)) return top.out;
-  const roots = [worktreeRoot(), join(homedir(), "Git")];
+  // 설정된 검색 루트를 만들 수 없어도 ~/Git 은 계속 본다
+  const roots = [join(homedir(), "Git")];
+  try { roots.unshift(worktreeRoot()); } catch { /* 루트 생성 불가: 아래 ~/Git 만 */ }
   for (const r of roots) for (const c of new Set([join(r, name), join(r, name.toLowerCase())])) {
     if (existsSync(c) && git(["rev-parse", "--show-toplevel"], c).ok && same(c)) return c;
   }

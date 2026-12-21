@@ -57,9 +57,9 @@ node ~/.codex/scripts/ult-notion.mjs story-run [task-issue|handoff-json|notion-s
    node ~/.codex/scripts/ult-flow.mjs story-herdr --summary <output_dir>/summary.json [--tasks <issue#|task_id,...>]
    ```
 4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다. 이때 WBS의 s6·s7은 메인 에이전트가 직접 갱신합니다. 명령은 Task worktree에서 `node ~/.codex/scripts/plan-status.mjs`(Codex는 `~/.codex`)로 실행하고, 아래 `plan-status`는 그 명령입니다.
-   - 먼저 Task worktree(실행 요약의 Worktree)가 그 PR의 것인지 확인합니다: worktree 의 `origin` 저장소가 PR 저장소와 같고 현재 브랜치가 PR head 브랜치와 같아야 합니다(둘 중 하나라도 다르거나 확인할 수 없으면 그 worktree 에는 쓰지 않고 사용자에게 알립니다). 그 뒤 `plan-status show`로 Plan 의 Step id·담당·상태를 확인합니다. Plan이 `existing`(표준이 아님)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 씁니다.
-   - Plan이 없으면(이 기능 도입 전에 연 PR 등 `Review` 상태로 분류돼 WBS 등록 대상이 아니었던 Task) 소급 등록하지 않고 그 Task 의 WBS 갱신을 건너뛴 뒤 사용자에게 알립니다.
-   - Plan은 있는데 s6 선행 Step 이 DONE 이 아니면 현재 상태별로 기록합니다. PR 생성(s5)은 PR이 열려 있음을 확인한 뒤 `IN_PROGRESS`면 `step done s5 --note "복구: PR 생성 확인"`, `PENDING`이면 `step start s5` 뒤 `step done s5` 로 기록합니다. s1~s4 가 DONE 이 아니면 작업자 보고(구현 요약·검증 명령 결과)로 실제 완료를 확인한 Step 만 같은 방식으로 기록하고, 확인할 수 없으면 s6 을 시작하지 말고 사용자에게 알립니다.
+   - 먼저 Task worktree(실행 요약의 Worktree)가 그 PR의 것인지 확인합니다: `gh pr view <PR> --json headRepository,headRepositoryOwner,headRefName` 의 head 저장소·브랜치가 worktree 의 `origin`(포크면 그 포크의 remote)·현재 브랜치와 같아야 합니다. 같지 않거나 확인할 수 없으면 그 worktree 에는 쓰지 않습니다.
+   - `plan-status show`로 Plan 의 Step id·담당·상태를 확인합니다. Plan이 `existing`(표준이 아님)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 씁니다.
+   - Plan이 없거나(이 기능 도입 전에 연 PR 등 `Review` 상태라 WBS 등록 대상이 아니었던 Task), s6 의 선행 Step 이 DONE 이 아니면(작업자가 기록 전에 끝남) 상태를 추정해 기록하지 않습니다. 그 Task 의 WBS 갱신은 건너뛰고 사용자에게 알려 판단을 받습니다(작업자가 진행 중으로 남긴 Step 은 작업자 세션에서 마무리).
    - review-cycle을 시작하기 전: `plan-status step start s6 --agent main`
    - review-cycle이 clear(실제 결함 지적 반영 완료)로 끝났음을 확인한 뒤: `plan-status step done s6 --agent main`, 이어서 `plan-status step start s7 --agent main`
    - 사용자 승인으로 머지가 끝났음을 확인한 뒤, worktree를 정리하기 **전에**: `plan-status step done s7 --agent main`

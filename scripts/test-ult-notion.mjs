@@ -589,6 +589,8 @@ try {
       try { json = JSON.parse(p.stdout); } catch { /* 비 JSON */ }
       return { code: p.status, json, all: p.stdout + p.stderr };
     };
+    // WORKTREE_ROOT 를 그대로 넘겨야 하는 시험용(flowRun 은 지운다)
+    const flowRunRoot = (args, env) => { const p = spawnSync(process.execPath, [FLOW, ...args], { cwd: REPO, env: { ...baseEnv(), ...env }, encoding: "utf8" }); return { code: p.status, all: p.stdout + p.stderr }; };
     mkdirSync(join(INSTALLED, "dev-tools"), { recursive: true });
     writeFileSync(join(INSTALLED, "dev-tools", ".env"), 'WORKTREE_ROOT="$HOME/wt-env"\n');
     const we = flowRun(["wt-add", "--branch", "feat/env-903"]);
@@ -808,9 +810,9 @@ ok({ type: "ok" });
     }
     // 저장소 이름 대소문자 표기가 달라도 Task 저장소를 찾고, 검색 루트를 만들 수 없어도(AX_DIR) 다른 Task 와 요약은 만든다
     const yDir = join(ROOT, "story-eval-wbs-y");
-    const yr = flowRun(["story-eval", "--out-dir", yDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Y Story" }, tasks: [
+    const yr = flowRunRoot(["story-eval", "--out-dir", yDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Y Story" }, tasks: [
       { notion_task_id: "y1", name: "가짜 호스트", status: "시작 전", issue_url: "https://github.com/spoof/repo/issues/561", repo: "spoof/repo", branch: "wbs-sp", base_branch: "dev", worktree: join(ROOT, "spoof-wt") },
-      { notion_task_id: "y3", name: "경로·브랜치 있는 Task", status: "시작 전", issue_url: "https://github.com/other/repo/issues/563", repo: "other/repo", branch: "wbs-o", base_branch: "dev", worktree: join(ROOT, "other-wt") }] })], { AX_DIR: "/dev/null/ax", HOME });
+      { notion_task_id: "y3", name: "경로·브랜치 있는 Task", status: "시작 전", issue_url: "https://github.com/other/repo/issues/563", repo: "other/repo", branch: "wbs-o", base_branch: "dev", worktree: join(ROOT, "other-wt") }] })], { WORKTREE_ROOT: "/dev/null/ax" });
     const ys = JSON.parse(readFileSync(join(yDir, "summary.json"), "utf8")).tasks;
     const y2Dir = join(ROOT, "story-eval-wbs-y2");
     flowRun(["story-eval", "--out-dir", y2Dir, "--input", JSON.stringify({ source: "handoff", story: { title: "Y2 Story" }, tasks: [
@@ -819,11 +821,26 @@ ok({ type: "ok" });
     check("story-eval WBS: github.com 이 아닌 호스트의 origin 은 Task 저장소로 인정하지 않는다", ys[0].wbs.state === "error" && ys[0].wbs.no_manual === true && !existsSync(join(ROOT, "spoof-wt", "tmp", "plan-status")), JSON.stringify(ys[0].wbs) + yr.all);
     check("story-eval WBS: 저장소 이름 대소문자가 달라도 Task 저장소에서 worktree 를 찾는다", ["registered", "existing"].includes(ys[1].wbs.state) && ys[1].worktree && realpathSync(ys[1].worktree) === realpathSync(join(ROOT, "other-wt")), JSON.stringify([ys[1].wbs, ys[1].worktree]));
     check("story-eval WBS: 경로·브랜치가 있으면 저장소 검색(검색 루트 생성 실패 포함)과 무관하게 평가를 끝낸다", yr.code === 0 && ys[2].wbs.state === "existing" && ys.length === 3, yr.all);
+    // 설정된 검색 루트(WORKTREE_ROOT)를 만들 수 없어도 ~/Git 의 체크아웃은 찾는다(handoff 에 브랜치·경로가 없는 Task)
+    const zDir = join(ROOT, "story-eval-wbs-z");
+    flowRunRoot(["story-eval", "--out-dir", zDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Z Story" }, tasks: [
+      { notion_task_id: "z1", name: "검색 루트 실패 후 ~/Git", status: "시작 전", issue_url: "https://github.com/other/repo/issues/581", repo: "other/repo", branch: "wbs-o", base_branch: "dev" }] })], { WORKTREE_ROOT: "/dev/null/ax" });
+    const zs = JSON.parse(readFileSync(join(zDir, "summary.json"), "utf8")).tasks[0];
+    check("story-eval WBS: 검색 루트 생성이 실패해도 ~/Git 의 Task 저장소에서 worktree 를 찾는다", ["registered", "existing"].includes(zs.wbs.state) && zs.worktree && realpathSync(zs.worktree) === realpathSync(join(ROOT, "other-wt")), JSON.stringify([zs.wbs, zs.worktree]));
     // plans 디렉터리나 Plan 파일이 심볼릭 링크면 따라 쓰지 않는다
     const lnDir = join(ROOT, "story-eval-wbs-link"), lnTarget = join(ROOT, "link-target"); mkdirSync(lnDir, { recursive: true }); mkdirSync(lnTarget, { recursive: true });
     symlinkSync(lnTarget, join(lnDir, "plans"));
     flowRun(["story-eval", "--out-dir", lnDir, "--input", JSON.stringify({ source: "handoff", story: { title: "Link Story" }, tasks: [{ notion_task_id: "k1", name: "링크 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/571", base_branch: "dev" }] })]);
     const ks = JSON.parse(readFileSync(join(lnDir, "summary.json"), "utf8")).tasks[0];
+    // 개별 Plan 파일이 링크인 경우(plans 는 실제 디렉터리)
+    const lf = join(ROOT, "story-eval-wbs-linkfile"), lfTarget = join(ROOT, "link-file-target.json");
+    mkdirSync(join(lf, "plans"), { recursive: true }); writeFileSync(lfTarget, "KEEP");
+    const lfRun = flowRun(["story-eval", "--out-dir", lf, "--input", JSON.stringify({ source: "handoff", story: { title: "LinkFile Story" }, tasks: [{ notion_task_id: "k2", name: "파일 링크 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/572", base_branch: "dev" }] })]);
+    const lfPlanName = JSON.parse(readFileSync(join(lf, "summary.json"), "utf8")).tasks[0].wbs.plan_file;
+    rmSync(lfPlanName); symlinkSync(lfTarget, lfPlanName);
+    flowRun(["story-eval", "--out-dir", lf, "--input", JSON.stringify({ source: "handoff", story: { title: "LinkFile Story" }, tasks: [{ notion_task_id: "k2", name: "파일 링크 Task", status: "시작 전", issue_url: "https://github.com/o/demo/issues/572", base_branch: "dev" }] })]);
+    const lfs = JSON.parse(readFileSync(join(lf, "summary.json"), "utf8")).tasks[0];
+    check("story-eval WBS: Plan 파일이 심볼릭 링크면 따라 쓰지 않고 error 로 남긴다", lfRun.code === 0 && lfs.wbs.state === "error" && readFileSync(lfTarget, "utf8") === "KEEP", JSON.stringify(lfs.wbs));
     check("story-eval WBS: plans 가 심볼릭 링크면 쓰지 않고 error 로 남긴다", ks.wbs.state === "error" && ks.wbs.no_manual === true && readdirSync(lnTarget).length === 0, JSON.stringify(ks.wbs));
     // 기존 Plan 프롬프트는 BLOCKED·FAILED Step 의 재개 방법도 안내한다
     check("story-eval WBS prompt: 기존 Plan 의 BLOCKED·FAILED Step 재개 방법을 안내한다", /BLOCKED/.test(wp2) && /FAILED/.test(wp2), wp2);
