@@ -50,17 +50,19 @@ node ~/.codex/scripts/ult-notion.mjs story-run [task-issue|handoff-json|notion-s
 1. Ready Task가 있으면 실행을 시작하기 **전에** 실행 방식을 사용자에게 묻습니다 (AskUserQuestion, 선택지 2개).
    - **서브에이전트 병렬 (Recommended)**: 메인 세션이 Task마다 서브에이전트를 띄웁니다. 자동으로 진행되고 토큰이 가장 적게 듭니다.
    - **herdr thread**: Task마다 herdr pane에서 claude 세션을 엽니다. 사람이 각 Task를 지켜보고 중간에 지시할 수 있지만, 세션마다 기본 비용이 들고 herdr 서버가 떠 있어야 합니다.
+   - Ready Task의 `WBS`가 `error`이고 `wbs.no_manual`이 `true`(Plan 파일을 못 씀·worktree가 Task 저장소/브랜치가 아님·확인 불가)이면 그 Task는 시작하지 않습니다. 원인을 고치고 `story-run`을 다시 실행한 뒤 시작합니다(prompt도 작업자에게 같은 지시를 합니다).
 2. 서브에이전트를 고르면 Task마다 `Agent`의 `model`을 실행 요약의 Model 값으로, Effort 값이 있으면 `effort`도 그 값으로 지정해 띄웁니다 (fork 금지, 생성된 prompt 파일 내용만 전달).
 3. herdr를 고르면 다음 명령을 실행합니다 (`story-run` 출력의 `herdr 실행:` 줄과 같습니다). claude는 Task의 Model(`--model`)과 Effort(`--effort`, 값이 있을 때만)로 시작합니다. Task마다 worktree와 prompt 파일이 있어야 하고, prompt 파일은 실행 요약의 `prompts/` 폴더 안에 있어야 하며, 열린 workspace에 agent가 없는 pane이 있어야 합니다. 실패한 Task는 결과 JSON의 `error`를 사용자에게 보여주고(하나라도 실패하면 종료 코드 1), 다른 방식으로 자동 전환하지 않습니다.
    ```bash
    node ~/.codex/scripts/ult-flow.mjs story-herdr --summary <output_dir>/summary.json [--tasks <issue#|task_id,...>]
    ```
-4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다. 이때 WBS의 s6·s7은 메인 에이전트가 직접 갱신합니다.
+4. Task 실행자는 Task PR을 만든 뒤 끝냅니다. Task PR이 생기면 메인 에이전트가 PR마다 **새 sonnet 서브에이전트**를 띄워 review-cycle을 실행합니다. 이때 WBS의 s6·s7은 메인 에이전트가 직접 갱신합니다. 명령은 Task worktree에서 `node ~/.codex/scripts/plan-status.mjs`(Codex는 `~/.codex`)로 실행하고, 아래 `plan-status`는 그 명령입니다.
+   - 먼저 `plan-status show`로 Plan 의 Step id·담당·상태를 확인합니다. Plan이 `existing`(표준이 아님)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 씁니다.
+   - Plan이 없으면(이 기능 도입 전에 연 PR 등 `Review` 상태로 분류돼 WBS 등록 대상이 아니었던 Task) 리뷰를 시작하기 전에 복구합니다: 실행 요약의 `plans/<taskRunId>.json`(없으면 같은 형식의 표준 Plan)을 `plan-status init --file <plan_file>`로 등록하고, 실제로 끝난 s1~s5 를 확인해 Step마다 `step start <id>` → `step done <id> --note "복구: PR 생성 완료"`로 기록한 뒤 s6 을 시작합니다. 끝나지 않은 Step이 있으면 s6 을 시작하지 않습니다.
    - review-cycle을 시작하기 전: `plan-status step start s6 --agent main`
    - review-cycle이 clear(실제 결함 지적 반영 완료)로 끝났음을 확인한 뒤: `plan-status step done s6 --agent main`, 이어서 `plan-status step start s7 --agent main`
    - 사용자 승인으로 머지가 끝났음을 확인한 뒤, worktree를 정리하기 **전에**: `plan-status step done s7 --agent main`
    - 막히면 `plan-status step block <id> --type decision|dependency|external|error --reason "<사유>"`.
-   - 메인 단계의 WBS 갱신은 Task worktree 에서 한다(`node ~/.codex/scripts/plan-status.mjs`, Codex 는 `~/.codex`). 먼저 `show` 로 Plan 의 Step id 와 담당을 확인한다. 표준 Plan 이면 아래 명령을 쓰고, 다른 Plan(`existing`)이면 그 Plan 의 메인 담당 Step 에 같은 방식으로 쓴다.
 5. Story 안의 Task가 모두 완료되면(실행 요약의 `all_done`) Story status를 `완료`로 바꿉니다.
 
 Task 실행자는 반드시 지정된 Task worktree만 수정하고, Task PR은 `dev` 또는 repository default branch를 target으로 만들어야 합니다.

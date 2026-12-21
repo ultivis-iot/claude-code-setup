@@ -421,12 +421,17 @@ function registerWbs(story, it, plansDir) {
   try {
     if (!planStatus) throw new Error("plan-status 모듈이 설치돼 있지 않습니다");
     const worktree = realpathSync(it.worktree);
-    // wt-add 의 기존 worktree 재사용 판정과 같은 기준: 그 경로가 Task 브랜치의 worktree 일 때만 등록한다.
+    // 그 경로가 Task 저장소·Task 브랜치의 worktree 일 때만 등록한다(wt-add 의 기존 worktree 재사용 판정과 같은 기준).
+    // 하나라도 확인할 수 없으면 자동 등록도 수동 등록도 하지 않는다.
+    const refuse = (reason) => { wbs.no_manual = true; throw new Error(reason); };
     const actual = planStatus.currentBranch(worktree);
-    if (it.branch && actual !== it.branch) {
-      wbs.no_manual = true;
-      throw new Error(`worktree ${worktree} 의 브랜치(${actual || "unknown"})가 Task 브랜치(${it.branch})와 다릅니다`);
-    }
+    const num = issueNumFromUrl(it.issue_url);
+    const expected = it.branch || (num && new RegExp(`^${num}($|[-_/])`).test(actual) ? actual : "");
+    if (!expected) refuse(`Task 브랜치를 알 수 없어 worktree ${worktree} 를 확인할 수 없습니다`);
+    if (actual !== expected) refuse(`worktree ${worktree} 의 브랜치(${actual || "unknown"})가 Task 브랜치(${expected})와 다릅니다`);
+    const wtRepo = slugForRepoPath(worktree);
+    if (!it.repo || !wtRepo) refuse(`Task 저장소(${it.repo || "unknown"})와 worktree 저장소(${wtRepo || "unknown"})를 확인할 수 없습니다`);
+    if (wtRepo.toLowerCase() !== it.repo.toLowerCase()) refuse(`worktree ${worktree} 의 저장소(${wtRepo})가 Task 저장소(${it.repo})와 다릅니다`);
     const { dir } = planStatus.link(worktree);
     wbs.dir = dir;
     if (planStatus.currentPlan(dir)) { wbs.state = "existing"; return wbs; }
@@ -449,12 +454,12 @@ function wbsSection(t) {
   if (w.state === "existing") {
     // 이미 있는 Plan 은 표준 Plan 이 아닐 수 있다. Step id·담당·순서를 가정하지 않고 그 Plan 을 따른다.
     lines = [
-      `An existing Plan was kept in plan-status (not overwritten). Read it first with \`${cmd} show\` (run in the Task worktree) and follow that Plan's own Step ids, dependencies and agents; do not assume the standard s1 to s7 Steps. Standard Plan file (not applied): ${w.plan_file}.`,
-      `Update only the Steps assigned to you with \`${cmd} step start <id> --agent worker\` and \`${cmd} step done <id> --agent worker\` (run in the Task worktree), in the Plan's order. Leave Steps assigned to the main agent (for example review-cycle and merge) alone. ${block}`,
+      `An existing Plan was kept in plan-status (not overwritten). Read it first with \`${cmd} show\` (run in the Task worktree) and follow that Plan's own Step ids, dependencies, agents and states; do not assume the standard s1 to s7 Steps. Standard Plan file (not applied): ${w.plan_file}.`,
+      `Resume from the Plan's current state: skip Steps that are DONE, finish an IN_PROGRESS Step by continuing its work (do not start it again), and start the next PENDING Step whose dependencies are DONE. Use \`${cmd} step start <id>\` and \`${cmd} step done <id>\` (run in the Task worktree) without \`--agent\`, so each Step keeps the agent the Plan defines. Update only the Steps for the Task owner's work (up to creating the Task PR); leave Steps assigned to the main agent (for example review-cycle and merge) alone. If you are blocked, run \`${cmd} step block <id> --type decision|dependency|external|error --reason "<reason>"\` and stop to ask.`,
     ];
   } else if (w.state === "error" && w.no_manual) {
     lines = [
-      `Automatic WBS registration failed (${w.error}). Do not register a Plan yourself in this worktree; finish the Task work, and report this failure to the main agent in your result.`,
+      `Automatic WBS registration failed (${w.error}). WBS registration is required before Task work. Do not start the Task work and do not register a Plan yourself; stop now and report this failure to the main agent. The main agent fixes the cause and re-runs story-run before the Task is started.`,
     ];
   } else {
     const head = w.state === "registered"
@@ -532,7 +537,8 @@ cmds["story-eval"] = ({ opt }) => {
     const repo = t.repo || repoFromIssueUrl(issueUrl) || story.github_repo || "";
     const branch = t.branch || branchForIssue(num);
     const base = t.base_branch || branchBase(branch);
-    const worktree = t.worktree || worktreeForBranch(branch);
+    // handoff 의 경로가 사라졌으면(삭제·이동) 오래된 경로를 쓰지 않고 브랜치로 다시 찾는다. 없으면 빈 값(= worktree 없음).
+    const worktree = (t.worktree && existsSync(t.worktree)) ? t.worktree : worktreeForBranch(branch);
 
     // parent 평가
     let parentReady = true, parentSummary = "";
