@@ -1,6 +1,6 @@
 ﻿# Claude Code Setup 프로젝트
 
-Claude Code, Codex, Kiro 개발 플로우 설정 도구 저장소입니다.
+Claude Code, Codex 개발 플로우 설정 도구 저장소입니다.
 
 ## 프로젝트 구조
 
@@ -15,7 +15,6 @@ Claude Code, Codex, Kiro 개발 플로우 설정 도구 저장소입니다.
 ├── codex/              # Codex rules/skills
 ├── setup.sh            # Linux/Mac 설치 스크립트
 ├── setup-codex.sh      # Codex 설치 스크립트
-├── setup-kiro.sh       # Kiro 스킬 설치 스크립트 (codex/skills → ~/.kiro/skills), --validation-on/off 로 검증 위임(templates/kiro/) 켜고 끄기
 └── setup.ps1           # Windows 설치 스크립트
 ```
 
@@ -69,7 +68,6 @@ git push origin master --tags
 ### 테스트
 - 설치: `./setup.sh`
 - Codex 설치: `./setup-codex.sh`
-- Kiro 스킬 설치: `./setup-kiro.sh` (정본 `codex/skills/` 를 `~/.kiro/skills/` 로 복사). 검증 위임은 `./setup-kiro.sh --validation-on`·`--validation-off`
 - 업데이트: `./setup.sh --update`
 - 워크플로우 검증: `./scripts/verify-workflow.sh`
 - CLAUDE.md 설치기 테스트: `node scripts/test-install-claude-md.mjs` (워크플로우 검증에 포함)
@@ -79,7 +77,6 @@ git push origin master --tags
 - 기계 리뷰 읽기 도구(`review-findings.mjs`) 테스트: `node scripts/test-review-findings.mjs` (gh 불필요, 워크플로우 검증에 포함)
 - 기계 리뷰 지표 집계(`review-metrics.mjs`) 테스트: `node scripts/test-review-metrics.mjs` (gh 불필요, 워크플로우 검증에 포함)
 - 머지 전 질문 수(`merge-brief.mjs`) 테스트: `node scripts/test-merge-brief.mjs` (gh 불필요, 워크플로우 검증에 포함)
-- Kiro 검증 위임 실행기(`kiro-validate.mjs`) 테스트: `node scripts/test-kiro-validate.mjs` (가짜 kiro-cli·HOME 사용, Kiro 로그인 불필요, 워크플로우 검증에 포함)
 
 ### 업데이트 검증
 `./setup.sh --update` 실행 후 아래 항목 확인:

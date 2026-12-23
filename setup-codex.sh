@@ -158,7 +158,7 @@ for file in "$SCRIPT_DIR/scripts/lib"/*.mjs; do
     fi
 done
 # Node 로 대체되어 제거된 구버전 bash 스크립트 정리 (이 저장소가 설치했던 파일만)
-for stale in issue.sh notion-api.sh ult-my-tasks.sh ult-task-note.sh ult-task-status.sh ult-task-link-issue.sh ult-sync-task.sh ult-weekly-collect.sh ult-weekly-publish.sh ult-story-create-exec.sh ult-task-create.sh ult-story-run.sh ult-cache-refresh.sh graft-refresh.sh ensure-graft-cli.sh ult-wt-add.sh review-cycle-ralph-loop.sh check-validation-status.sh workflow-env.sh ; do
+for stale in issue.sh notion-api.sh ult-my-tasks.sh ult-task-note.sh ult-task-status.sh ult-task-link-issue.sh ult-sync-task.sh ult-weekly-collect.sh ult-weekly-publish.sh ult-story-create-exec.sh ult-task-create.sh ult-story-run.sh ult-cache-refresh.sh graft-refresh.sh ensure-graft-cli.sh ult-wt-add.sh review-cycle-ralph-loop.sh check-validation-status.sh workflow-env.sh kiro-validate.mjs; do
     if [ -f "$SCRIPTS_DEST/$stale" ]; then
         rm "$SCRIPTS_DEST/$stale"
         echo -e "${GREEN}   ✓ 제거: ~/.codex/scripts/$stale${NC}"
