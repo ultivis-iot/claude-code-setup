@@ -156,17 +156,20 @@ function classify(finding, { ledger, changedSince, partial, prFiles, authorAssoc
   return { list: entry.hold ? "needs_user" : "to_fix", entry };
 }
 
-// 이전 HEAD 보고서의 지적을 모두 처리해 다음 기계 리뷰를 기다리지 않아도 되는가. 고쳤다는 기록은 그 보고서 뒤의 것만
-// 인정하고, 고친 지적의 심각도가 medium·low 가 아니면(모르는 값 포함) 기다린다.
-function handledLocally(report, options) {
-  const { block, created_at } = report;
-  if (reportProblem(block) || block.completeness !== "complete" || block.round < LOCAL_COMPLETION_ROUND) return false;
-  return block.findings.every((finding) => {
-    const { list, entry } = classify(finding, { ...options, partial: false });
-    if (list === "needs_user") return false;
-    if (list !== "to_fix") return true;
-    return entry.reopened?.decision === "fixed" && Date.parse(entry.reopened.at) > Date.parse(created_at) && ["medium", "low"].includes(finding.severity);
-  });
+// 이전 HEAD 보고서의 지적을 모두 처리해 다음 기계 리뷰를 기다리지 않아도 되는가. 이전 HEAD 리뷰가 늦게 끝나 더 새 라운드의
+// 보고서 뒤에 올라올 수 있으므로, 가장 높은 라운드의 첫 보고서부터 그 뒤의 보고서를 모두 본다. 고쳤다는 기록은 그 보고서
+// 뒤의 것만 인정하고, 고친 지적의 심각도가 medium·low 가 아니면(모르는 값 포함) 기다린다.
+function handledLocally(reports, options) {
+  const readable = reports.filter((r) => r.block);
+  if (readable.some((r) => reportProblem(r.block))) return false;
+  const lastRound = Math.max(...readable.map((r) => r.block.round));
+  return readable.slice(readable.findIndex((r) => r.block.round === lastRound)).every(({ block, created_at }) =>
+    block.completeness === "complete" && block.round >= LOCAL_COMPLETION_ROUND && block.findings.every((finding) => {
+      const { list, entry } = classify(finding, { ...options, partial: false });
+      if (list === "needs_user") return false;
+      if (list !== "to_fix") return true;
+      return entry.reopened?.decision === "fixed" && Date.parse(entry.reopened.at) > Date.parse(created_at) && ["medium", "low"].includes(finding.severity);
+    }));
 }
 
 /**
@@ -228,7 +231,7 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   const checksDone = (pending) => pending.length === 0 && requiredChecks !== null && missingRequired.length === 0 && !noChecksYet;
   if (!current) {
     const waiting = { ...base, state: "waiting", report: { comment_id: newest.comment_id, head_sha: newest.block?.head_sha ?? null } };
-    if (!handledLocally(newest, { ledger, changedSince, prFiles: files, authorAssociation }) || !locallyValidated()) return waiting;
+    if (!handledLocally(reports, { ledger, changedSince, prFiles: files, authorAssociation }) || !locallyValidated()) return waiting;
     // 이 HEAD 의 기계 리뷰는 기다리지 않으므로 그 status 는 뺀다. 필수 check 로 등록돼 있으면 missingRequired 가 기다린다.
     return { ...waiting, state: "clear", local_only: true, round: newest.block.round, complete: checksDone(pendingChecks.filter((c) => c.name !== reviewStatus)) };
   }

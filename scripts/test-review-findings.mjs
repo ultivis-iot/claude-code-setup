@@ -310,6 +310,13 @@ check('fixes after round 2 complete on local validation unless a high finding wa
     assert.equal(r.state, 'waiting', name);
     assert.equal(r.complete, false, name);
   }
+  // 늦게 올라온 이전 HEAD 의 깨끗한 보고서가 더 새 라운드의 미처리 지적을 가리지 않는다. 같은 라운드 둘도 모두 본다.
+  for (const [round, id] of [[3, 'newer-round'], [2, 'same-round']]) {
+    const late = judge({ headSha: HEAD, locallyValidated: () => true, comments: [
+      bot(1, at, block({ head_sha: OLD, round, findings: [finding(id, { severity: 'high' })] })), bot(2, later, block({ head_sha: 'c'.repeat(40), round: 2 }))] });
+    assert.equal(late.state, 'waiting', id);
+    assert.equal(late.complete, false, id);
+  }
   // 현재 HEAD 의 보고서가 이미 있으면 그 보고서로 판단한다.
   const reviewed = judge({ headSha: HEAD, comments: [bot(1, at, block({ head_sha: OLD, round: 2 })), bot(2, later, block({ head_sha: HEAD, round: 3, findings: [finding('new')] }))], locallyValidated: () => true });
   assert.equal(reviewed.state, 'round_cap');
