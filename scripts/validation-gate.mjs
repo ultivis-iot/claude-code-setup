@@ -6,8 +6,10 @@ import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync, exist
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const required = ['intent-validator', 'doc-validator', 'security-validator', 'code-simplifier', 'test-validator'];
-const known = [...required, 'cli-validator', 'visual-qa'];
+const required = ['intent-validator', 'test-validator'];
+// Must be reported, but may be SKIP with the reason as evidence when the change does not need them.
+const conditional = ['doc-validator', 'security-validator'];
+const known = [...required, ...conditional, 'code-simplifier', 'cli-validator', 'visual-qa'];
 const statuses = ['PASS', 'WARN', 'FAIL', 'SKIP'];
 const schema = JSON.parse(readFileSync(new URL('../schemas/validation-status.schema.json', import.meta.url)));
 const fail = message => { throw new Error(message); };
@@ -78,6 +80,27 @@ function check(data) {
   }
 }
 
+const DOCS = ['*.md', '*.mdx', '*.rst', '*.adoc'];
+function changed(repo, { base_sha, head_sha }, ...paths) {
+  // --no-renames: a document renamed to another extension still counts as a changed document.
+  // --ignore-submodules=none, --no-relative: diff.* settings must not hide a submodule update or files outside --repo.
+  return git(repo, 'diff', '--name-only', '--no-renames', '--ignore-submodules=none', '--no-relative', `${base_sha}...${head_sha}`, '--', ...paths) !== '';
+}
+const docsChanged = (repo, snapshot) => changed(repo, snapshot, ...DOCS.map(glob => `:(top,icase)${glob}`));
+const codeChanged = (repo, snapshot) => changed(repo, snapshot, ':(top)', ...DOCS.map(glob => `:(top,icase,exclude)${glob}`));
+
+// A PASS/WARN from the test review needs an actual run. Only a change to documents alone may go without one.
+function testsRan(data, repo) {
+  const run = data.test_execution;
+  if (!run?.ran) {
+    if (codeChanged(repo, data.snapshot)) fail('test-validator has no test run (test_execution): run the tests and record the command and exit code.');
+    return;
+  }
+  if (!run.command?.trim() || !Number.isInteger(run.exit_code)) fail('test-validator is missing the test command or exit code (test_execution); do not hide the exit code behind a pipe.');
+  // One listed old failure cannot vouch for the rest of a failing run, so the recorded run must be clean.
+  if (run.exit_code !== 0) fail(`Tests exited with ${run.exit_code}. If only tests that also fail on the base commit remain, list them in pre_existing_failures and record a run without them.`);
+}
+
 function ready(data, repo, base) {
   check(data);
   same(capture(repo, base || data.snapshot.base_branch), data.snapshot);
@@ -86,6 +109,8 @@ function ready(data, repo, base) {
   for (const name of [...required, ...(data.snapshot.cli_required ? ['cli-validator'] : [])]) {
     if (!['PASS', 'WARN'].includes(data.results[name])) fail(`Required validation did not execute: ${name}`);
   }
+  testsRan(data, repo);
+  if (data.results['doc-validator'] === 'SKIP' && docsChanged(repo, data.snapshot)) fail('Required validation did not execute: doc-validator (documents changed)');
 }
 
 // REVIEW.md as the remote default branch has it: the branch under review cannot rewrite its own policy, and
@@ -166,7 +191,9 @@ export function main(args) {
       results[name] = result.status;
       evidence[name] = result.evidence;
     }
-    const data = { schema_version: 2, timestamp: new Date().toISOString(), snapshot, review_policy, results, evidence, overall: aggregate(results, []), warnings: [], errors: [] };
+    const run = input['test-validator']?.test_execution;
+    const test_execution = run && { ran: run.ran, command: run.command ?? null, exit_code: run.exit_code ?? null, pre_existing_failures: (run.pre_existing_failures ?? []).map(x => typeof x === 'string' ? x : JSON.stringify(x)) };
+    const data = { schema_version: 2, timestamp: new Date().toISOString(), snapshot, review_policy, results, evidence, ...(test_execution && { test_execution }), overall: aggregate(results, []), warnings: [], errors: [] };
     check(data);
     save(options.out, data);
   } else if (mode === 'policy') {

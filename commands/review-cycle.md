@@ -76,10 +76,10 @@ node ~/.claude/scripts/review-cycle-ralph-loop.mjs $ARGUMENTS
    - 범위 밖 설계 개선
    - 반복 지적
    - 오탐
-4. PR 코멘트로 이번 라운드의 반영/미반영 계획을 남긴다. 기계 리뷰 지적은 `id` 를 함께 적는다
-5. 반영 항목만 수정한다
-6. 프로젝트에 맞는 검증 명령을 실행한다
-7. commit + push 한다
+4. PR 코멘트로 이번 라운드의 반영/미반영 계획을 남긴다. 기계 리뷰 지적은 `id` 를 함께 적는다. 코드에서 실제 결함으로 확인한 critical·high 지적(`pre_existing` 제외)은 `로컬 검증이 놓친 high: <id>` 줄로 따로 적는다. `needs_user`·`round_cap` 으로 고치지 않고 멈출 때도 멈추기 전에 critical·high 를 코드로 확인해 이 줄을 남긴다. `complete` 로 끝난 PR 만 세어 연속 10개에 이 줄이 없으면 기계 리뷰를 빼는 것을 사용자에게 제안한다
+5. 반영 항목만 수정한다. 기존 코드의 변경·삭제·재사용으로 고치고, 새 파일·export·옵션이 필요하면 이유를 코멘트에 적는다
+6. 프로젝트에 맞는 검증 명령을 실행하고 commit 한 뒤, `~/.claude/docs/references/validation-contract.md` 로 현재 HEAD 를 검증해 `ready` 를 통과시킨다. target 은 PR 의 대상 브랜치(`gh pr view <N> --json baseRefName`)다
+7. 라운드의 수정을 모아 한 번만 push 한다(push 마다 기계 리뷰가 실행된다)
 8. 기계 리뷰 지적마다 처리 결과를 기록한다. 이 기록으로 같은 지적을 다시 고치지 않고, 오탐률을 센다.
 
    ```bash
@@ -110,7 +110,7 @@ node ~/.claude/scripts/review-cycle-ralph-loop.mjs $ARGUMENTS
 
 빌드 명령을 찾지 못하면 경고 후 중단하고 사용자에게 확인을 요청한다.
 
-push 실패 시 한 번은 rebase 후 재시도하고, 다시 실패하면 중단한다.
+push 실패 시 한 번은 rebase 하고 새 HEAD 를 다시 검증해 `ready` 를 통과시킨 뒤 재시도하고, 다시 실패하면 중단한다.
 
 ## 라운드 종료
 

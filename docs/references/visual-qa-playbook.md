@@ -69,7 +69,7 @@ node ~/.claude/scripts/visual-qa-collect.mjs \
 
 `controlSpread` 의 갈래 수가 한 화면에서만 크게 튀면 그 화면이 버튼 규격을 여러 개 쓰고 있다는 뜻이다.
 
-디자인 시스템에 컴포넌트가 있는데 안 쓴 경우는 여기서 잡히지 않는다. `Button` 을 쓰든 원시 `<button>` 을 손으로 꾸미든 렌더 결과는 같기 때문이다. 그건 소스를 봐야 알 수 있고 `code-simplifier`(Standards Review) 가 맡는다.
+디자인 시스템에 컴포넌트가 있는데 안 쓴 경우는 여기서 잡히지 않는다. `Button` 을 쓰든 원시 `<button>` 을 손으로 꾸미든 렌더 결과는 같기 때문이다. 그건 소스를 봐야 알 수 있고 `code-simplifier`(Standards Review) 가 맡는다. 기본 검증에는 포함되지 않으므로 필요하면 따로 요청한다.
 
 ## 인증이 필요한 라우트
 

@@ -11,7 +11,7 @@ This is the lifecycle baseline when selected or required by repository instructi
 
 1. Make the plan explicit before implementation.
 2. Keep the user's intent visible and validate against it after code changes.
-3. Treat commit, validation, PR creation, and review follow-up as separate gates.
+3. Treat commit, validation, PR creation, and review follow-up as separate gates. Do not push or open a PR, drafts included, before the validation gate's `ready` passes for the current head.
 4. Prefer the repository's existing scripts, docs, and temp artifacts over inventing a new process.
 5. Route the request to at most one primary overlay before doing specialized work.
 

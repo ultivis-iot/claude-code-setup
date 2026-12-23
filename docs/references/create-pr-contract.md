@@ -5,7 +5,7 @@ Claude/Codex 공통 PR 절차의 원본이다. 실행 전에 읽는다.
 
 1. 현재 브랜치·원격을 확인하고 `git fetch origin --prune`로 기준 ref를 갱신한다.
 2. 명시된 target, 없으면 `dev`, 없으면 원격 default branch를 선택한다. 현재 브랜치와 target이 같으면 중단한다.
-3. 아래 명령이 성공해야 push/PR을 진행한다. 실패하면 검증 계약으로 돌아간다.
+3. 아래 명령이 성공해야 push/PR을 진행한다. draft PR도 같다. 실패하면 검증 계약으로 돌아간다.
 
 ```bash
 node "$WF/scripts/validation-gate.mjs" ready tmp/validation-status.json --repo <repo> --base origin/<target>

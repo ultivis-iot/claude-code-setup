@@ -22,8 +22,8 @@
 2. 신규 actionable 항목 분류
 3. PR 코멘트로 반영 계획 작성
 4. 필요한 코드 수정
-5. 프로젝트 검증
-6. commit + push
+5. 프로젝트 검증, commit, 현재 HEAD 의 로컬 검증(`ready`)
+6. 수정을 모아 push 1회
 7. 기계 리뷰 지적마다 `review-findings.mjs record` 로 처리 결과를 남기고 라운드 종료
 
 자동 반복:

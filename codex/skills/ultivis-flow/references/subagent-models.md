@@ -10,5 +10,5 @@
 
 - 띄우기 전에 그 Task가 어느 칸인지 먼저 정한다. 애매하면 `sonnet`.
 - 한 Story의 Task들을 병렬로 띄울 때도 Task마다 따로 판단한다. 같은 Story라고 같은 모델을 쓰지 않는다. Story Task는 `/ult-story-run` 실행 요약의 Model·Effort 값을 따른다.
-- 검증 서브에이전트(intent/doc/security/standards/test validator)도 같은 기준으로 고른다.
+- 검증 서브에이전트는 위 표가 아니라 설치본 `agents/<validator>.md` 의 `model` 값을 그대로 명시한다.
 - Codex에는 이 모델 이름이 없다. Codex에서는 위임 권한과 실행 환경의 모델 설정을 따른다.

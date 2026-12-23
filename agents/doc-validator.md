@@ -1,6 +1,6 @@
 ---
 name: doc-validator
-description: 문서-코드 일치 검증. 검증 2단계에서 병렬 실행.
+description: 문서-코드 일치 검증. 문서가 바뀐 변경에 실행.
 tools: Read, Grep, Glob
 model: haiku
 ---

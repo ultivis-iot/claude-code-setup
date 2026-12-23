@@ -32,7 +32,8 @@ function fixture() {
   git(repo, 'switch', '-qc', 'feature');
   mkdirSync(path.join(repo, 'tmp'));
   writeFileSync(path.join(repo, 'tmp/current-plan.md'), '# Approved fixture plan\n');
-  const results = Object.fromEntries(['intent-validator', 'doc-validator', 'security-validator', 'code-simplifier', 'test-validator'].map(name => [name, { status: 'PASS', evidence: ['Fixture review/test log'] }]));
+  const results = Object.fromEntries(['intent-validator', 'doc-validator', 'security-validator', 'test-validator'].map(name => [name, { status: 'PASS', evidence: ['Fixture review/test log'] }]));
+  results['test-validator'].test_execution = { ran: true, command: 'npm test', exit_code: 0, pre_existing_failures: [] };
   const invoke = (...args) => run(process.execPath, [gate, ...args, '--repo', repo], repo);
   const snapshot = () => ok(invoke('snapshot', '--base', 'main', '--out', 'tmp/snapshot.json'));
   const record = () => {
@@ -56,13 +57,87 @@ try {
   assert.equal(valid.readStatus().overall, 'WARN');
   ok(valid.ready());
 
-  for (const name of ['doc-validator', 'security-validator', 'code-simplifier', 'test-validator']) {
-    const f = fixture();
-    f.snapshot();
-    f.results[name].status = 'SKIP';
-    ok(f.record());
-    rejected(f.ready(), /did not execute/);
+  const skipped = fixture();
+  skipped.snapshot();
+  skipped.results['test-validator'].status = 'SKIP';
+  ok(skipped.record());
+  rejected(skipped.ready(), /did not execute: test-validator/);
+
+  // Conditional reviews may be SKIP with a reason; the documentation review only while no document changed.
+  const conditional = fixture();
+  conditional.results['doc-validator'].status = 'SKIP';
+  conditional.results['security-validator'].status = 'SKIP';
+  writeFileSync(path.join(conditional.repo, 'code.txt'), 'changed\n');
+  git(conditional.repo, 'commit', '-qam', 'test: code only');
+  conditional.snapshot();
+  ok(conditional.record());
+  ok(conditional.ready());
+  mkdirSync(path.join(conditional.repo, 'docs'));
+  writeFileSync(path.join(conditional.repo, 'docs/Guide.MD'), '# Guide\n');
+  git(conditional.repo, 'add', '.');
+  git(conditional.repo, 'commit', '-qm', 'test: document');
+  conditional.snapshot();
+  ok(conditional.record());
+  rejected(conditional.ready(), /doc-validator \(documents changed\)/);
+  conditional.results['doc-validator'].status = 'PASS';
+  ok(conditional.record());
+  ok(conditional.ready());
+  // A test PASS/WARN needs a recorded run; only a documents-only change may go without one.
+  const untested = fixture();
+  const execution = value => { untested.results['test-validator'].test_execution = value; ok(untested.record()); return untested.ready(); };
+  mkdirSync(path.join(untested.repo, 'docs'));
+  writeFileSync(path.join(untested.repo, 'docs/Guide.MD'), '# Guide\n');
+  git(untested.repo, 'add', '.');
+  git(untested.repo, 'commit', '-qm', 'test: document only');
+  untested.snapshot();
+  ok(execution({ ran: false }));
+  ok(execution(undefined));
+  writeFileSync(path.join(untested.repo, 'code.txt'), 'changed\n');
+  git(untested.repo, 'commit', '-qam', 'test: code');
+  untested.snapshot();
+  for (const status of ['PASS', 'WARN']) {
+    untested.results['test-validator'].status = status;
+    rejected(execution(undefined), /no test run/);
+    rejected(execution({ ran: false, command: null, exit_code: null }), /no test run/);
+    rejected(execution({ ran: true, command: 'npm test | tail', exit_code: null }), /command or exit code/);
+    rejected(execution({ ran: true, command: ' ', exit_code: 0 }), /command or exit code/);
+    rejected(execution({ ran: true, command: 'npm test', exit_code: 1 }), /exited with 1/);
+    // A listed old failure does not excuse a failing run; the run without it does pass.
+    rejected(execution({ ran: true, command: 'npm test', exit_code: 1, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }), /exited with 1/);
+    ok(execution({ ran: true, command: 'npm test -- --skip old', exit_code: 0, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }));
+    ok(execution({ ran: true, command: 'npm test', exit_code: 0 }));
   }
+  // A submodule update needs a test run even when diff.* settings hide it.
+  const submodule = fixture();
+  git(submodule.repo, 'config', 'diff.ignoreSubmodules', 'all');
+  git(submodule.repo, 'switch', '-qc', 'gitlink', 'main');
+  mkdirSync(path.join(submodule.repo, 'sub'));
+  git(submodule.repo, 'update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},sub`);
+  git(submodule.repo, 'commit', '-qm', 'test: gitlink');
+  delete submodule.results['test-validator'].test_execution;
+  submodule.snapshot();
+  ok(submodule.record());
+  rejected(submodule.ready(), /no test run/);
+  git(submodule.repo, 'config', 'diff.relative', 'true');
+  rejected(run(process.execPath, [gate, 'ready', path.join(submodule.repo, 'tmp/validation-status.json'), '--base', 'main', '--repo', path.join(submodule.repo, 'tmp')], submodule.repo), /no test run/);
+  // Renaming a document to another extension still needs the documentation review.
+  const renamed = fixture();
+  git(renamed.repo, 'switch', '-q', 'main');
+  writeFileSync(path.join(renamed.repo, 'guide.md'), '# Guide\n');
+  git(renamed.repo, 'add', '.');
+  git(renamed.repo, 'commit', '-qm', 'test: guide');
+  git(renamed.repo, 'switch', '-q', 'feature');
+  git(renamed.repo, 'reset', '-q', '--hard', 'main');
+  git(renamed.repo, 'mv', 'guide.md', 'guide.txt');
+  git(renamed.repo, 'commit', '-qm', 'test: rename');
+  renamed.results['doc-validator'].status = 'SKIP';
+  renamed.snapshot();
+  ok(renamed.record());
+  rejected(renamed.ready(), /documents changed/);
+  // An on-request Standards Review is still accepted, and its FAIL still blocks.
+  conditional.results['code-simplifier'] = { status: 'FAIL', evidence: ['Standards review log'] };
+  ok(conditional.record());
+  rejected(conditional.ready(), /failed/);
   const failed = fixture();
   failed.snapshot();
   failed.results['security-validator'].status = 'FAIL';
