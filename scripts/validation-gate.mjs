@@ -83,8 +83,8 @@ function check(data) {
 const DOCS = ['*.md', '*.mdx', '*.rst', '*.adoc'];
 function changed(repo, { base_sha, head_sha }, ...paths) {
   // --no-renames: a document renamed to another extension still counts as a changed document.
-  // --ignore-submodules=none: diff.ignoreSubmodules must not hide a submodule update.
-  return git(repo, 'diff', '--name-only', '--no-renames', '--ignore-submodules=none', `${base_sha}...${head_sha}`, '--', ...paths) !== '';
+  // --ignore-submodules=none, --no-relative: diff.* settings must not hide a submodule update or files outside --repo.
+  return git(repo, 'diff', '--name-only', '--no-renames', '--ignore-submodules=none', '--no-relative', `${base_sha}...${head_sha}`, '--', ...paths) !== '';
 }
 const docsChanged = (repo, snapshot) => changed(repo, snapshot, ...DOCS.map(glob => `:(top,icase)${glob}`));
 const codeChanged = (repo, snapshot) => changed(repo, snapshot, ':(top)', ...DOCS.map(glob => `:(top,icase,exclude)${glob}`));

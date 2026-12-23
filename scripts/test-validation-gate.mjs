@@ -107,7 +107,7 @@ try {
     ok(execution({ ran: true, command: 'npm test -- --skip old', exit_code: 0, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }));
     ok(execution({ ran: true, command: 'npm test', exit_code: 0 }));
   }
-  // A submodule update needs a test run even when the repository hides submodule changes.
+  // A submodule update needs a test run even when diff.* settings hide it.
   const submodule = fixture();
   git(submodule.repo, 'config', 'diff.ignoreSubmodules', 'all');
   git(submodule.repo, 'switch', '-qc', 'gitlink', 'main');
@@ -118,6 +118,8 @@ try {
   submodule.snapshot();
   ok(submodule.record());
   rejected(submodule.ready(), /no test run/);
+  git(submodule.repo, 'config', 'diff.relative', 'true');
+  rejected(run(process.execPath, [gate, 'ready', path.join(submodule.repo, 'tmp/validation-status.json'), '--base', 'main', '--repo', path.join(submodule.repo, 'tmp')], submodule.repo), /no test run/);
   // Renaming a document to another extension still needs the documentation review.
   const renamed = fixture();
   git(renamed.repo, 'switch', '-q', 'main');
