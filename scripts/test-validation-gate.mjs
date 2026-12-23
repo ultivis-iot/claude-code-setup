@@ -81,6 +81,20 @@ try {
   conditional.results['doc-validator'].status = 'PASS';
   ok(conditional.record());
   ok(conditional.ready());
+  // Renaming a document to another extension still needs the documentation review.
+  const renamed = fixture();
+  git(renamed.repo, 'switch', '-q', 'main');
+  writeFileSync(path.join(renamed.repo, 'guide.md'), '# Guide\n');
+  git(renamed.repo, 'add', '.');
+  git(renamed.repo, 'commit', '-qm', 'test: guide');
+  git(renamed.repo, 'switch', '-q', 'feature');
+  git(renamed.repo, 'reset', '-q', '--hard', 'main');
+  git(renamed.repo, 'mv', 'guide.md', 'guide.txt');
+  git(renamed.repo, 'commit', '-qm', 'test: rename');
+  renamed.results['doc-validator'].status = 'SKIP';
+  renamed.snapshot();
+  ok(renamed.record());
+  rejected(renamed.ready(), /documents changed/);
   // An on-request Standards Review is still accepted, and its FAIL still blocks.
   conditional.results['code-simplifier'] = { status: 'FAIL', evidence: ['Standards review log'] };
   ok(conditional.record());

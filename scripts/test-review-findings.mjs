@@ -287,24 +287,28 @@ check('fixes after round 2 complete on local validation unless a high finding wa
   const at = '2026-10-27T01:00:00Z', later = '2026-10-27T02:00:00Z', earlier = '2026-10-27T00:00:00Z';
   const local = ({ round = 2, severity = 'medium', fields = {}, decision = { decision: 'fixed', at: later }, validated = true, report = {}, ...rest } = {}) => judge({
     headSha: HEAD, comments: [bot(1, at, block({ head_sha: OLD, round, findings: [finding('f1', { severity, ...fields })], ...report }))],
-    ledger: { decisions: decision ? { f1: decision } : {} }, locallyValidated: () => validated, ...rest,
+    ledger: { decisions: decision ? { f1: decision } : {} }, locallyValidated: () => validated, checks: [{ name: 'ci', conclusion: 'SUCCESS' }], ...rest,
   });
   const done = local();
   assert.equal(done.state, 'clear');
   assert.equal(done.local_only, true);
   assert.equal(done.complete, true);
   assert.equal(local({ round: 3 }).complete, true);
-  assert.equal(local({ decision: { decision: 'wrong', head_sha: OLD, at: later }, severity: 'high' }).complete, true);
+  // 틀림으로 기록한 high 는 막지 않는다.
+  const both = { report: { findings: [finding('f1'), finding('f2', { severity: 'high' })] }, ledger: { decisions: { f1: { decision: 'fixed', at: later }, f2: { decision: 'wrong', head_sha: OLD, at: later } } } };
+  assert.equal(local(both).complete, true);
   // 이 HEAD 의 리뷰 status 는 기다리지 않지만 CI 와 필수 check 는 기다린다.
   const review = { name: 'ai-review', state: 'PENDING' };
   assert.equal(local({ checks: [review, { name: 'ci', conclusion: 'SUCCESS' }] }).complete, true);
   assert.equal(local({ checks: [review, { name: 'ci', state: 'PENDING' }] }).complete, false);
   assert.equal(local({ checks: [review], requiredChecks: ['ai-review'] }).complete, false);
-  assert.equal(local({ checks: [review], requiredUnsupported: true }).complete, false);
+  // push 직후 CI 가 아직 등록되지 않았으면 완료가 아니다.
+  for (const checks of [[], [review]]) assert.equal(local({ checks }).complete, false);
   for (const [name, options] of Object.entries({
     'round 1': { round: 1 }, 'high fixed': { severity: 'high' }, 'critical fixed': { severity: 'critical' }, 'unknown severity': { severity: 'urgent' },
     'not recorded': { decision: null }, 'recorded before the report': { decision: { decision: 'fixed', at: earlier } }, 'no time': { decision: { decision: 'fixed' } },
     'needs a person': { fields: { verification: 'unverified' } }, 'partial report': { report: { completeness: 'partial' } }, 'not validated': { validated: false },
+    'no finding to fix': { report: { findings: [] } }, 'nothing fixed': { decision: { decision: 'wrong', head_sha: OLD, at: later } },
   })) {
     const r = local(options);
     assert.equal(r.state, 'waiting', name);
@@ -437,6 +441,42 @@ try {
     const r = run('status', '--pr', '18', '--input', input);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).to_fix[0].id, 'f1');
+  });
+  // 로컬 완료는 실제 게이트의 ready 로 확인한다: 검증 결과가 없거나, base 나 HEAD 가 PR 과 다르면 기다린다.
+  check('cli completes locally only when the gate accepts this head and base', () => {
+    const repo = path.join(dir, 'local-gate');
+    mkdirSync(path.join(repo, 'tmp'), { recursive: true });
+    const node = (script, ...a) => spawnSync(process.execPath, [path.join(path.dirname(tool), script), ...a], { cwd: repo, encoding: 'utf8' });
+    const g = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a], { cwd: repo, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    const json = (name, value) => writeFileSync(path.join(repo, 'tmp', name), JSON.stringify(value));
+    g('init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, '.gitignore'), 'tmp/\n');
+    g('add', '.'); g('commit', '-qm', 'base');
+    g('update-ref', 'refs/remotes/origin/main', 'HEAD'); g('update-ref', 'refs/remotes/origin/dev', 'HEAD');
+    g('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    g('switch', '-qc', 'feature'); g('commit', '-q', '--allow-empty', '-m', 'fix');
+    const status = (fields = {}) => {
+      json('input.json', { head_sha: g('rev-parse', 'HEAD'), base_ref: 'main', files: PR_FILES, author_association: 'MEMBER', checks: [{ name: 'ci', conclusion: 'SUCCESS' }],
+        comments: [bot(1, '2026-01-01T00:00:00Z', block({ head_sha: OLD, round: 2, findings: [finding('f1')] }))], ...fields });
+      const r = node('review-findings.mjs', 'status', '--pr', '1', '--input', 'tmp/input.json');
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout);
+    };
+    assert.equal(node('review-findings.mjs', 'record', '--pr', '1', '--id', 'f1', '--decision', 'fixed', '--reason', 'r').status, 0);
+    assert.equal(status().state, 'waiting', 'no validation result');
+    const gate = (...a) => { const r = node('validation-gate.mjs', ...a); assert.equal(r.status, 0, r.stderr); };
+    gate('snapshot', '--base', 'origin/main', '--out', 'tmp/snapshot.json');
+    gate('policy', '--snapshot', 'tmp/snapshot.json', '--out', 'tmp/policy.json');
+    json('results.json', Object.fromEntries([['intent-validator', 'PASS'], ['test-validator', 'PASS'], ['doc-validator', 'SKIP'], ['security-validator', 'SKIP']].map(([name, s]) => [name, { status: s, evidence: ['fixture'] }])));
+    gate('record', '--snapshot', 'tmp/snapshot.json', '--policy', 'tmp/policy.json', '--results', 'tmp/results.json', '--out', 'tmp/validation-status.json');
+    const done = status();
+    assert.equal(done.local_only, true);
+    assert.equal(done.complete, true);
+    assert.equal(status({ base_ref: 'dev' }).state, 'waiting', 'validated against another base');
+    assert.equal(status({ base_ref: undefined }).state, 'waiting', 'unknown base');
+    assert.equal(status({ head_sha: HEAD }).state, 'waiting', 'local checkout is not the PR head');
+    g('commit', '-q', '--allow-empty', '-m', 'more');
+    assert.equal(status().state, 'waiting', 'validation is stale');
   });
   check('cli record then status declines the finding', () => {
     const rec = run('record', '--pr', '18', '--id', 'f1', '--decision', 'wrong', '--reason', 'guarded at a.mjs:9');

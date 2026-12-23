@@ -114,11 +114,11 @@ push 실패 시 한 번은 rebase 후 재시도하고, 다시 실패하면 중�
 
 ## 라운드 종료
 
-- `status` 의 `complete` 가 `true` 일 때만 완료로 본다. 현재 HEAD 의 complete 보고서에 고칠 지적이 없고, PR 의 status check rollup 에 보이는 checks 가 모두 통과했고, 대상 브랜치의 필수 status check(rulesets 의 `required_status_checks` 와 브랜치 보호)가 현재 HEAD 에 모두 있고 성공한 상태다. 필수 check 가 아직 안 보이면 `checks.missing_required` 에 나오고 완료가 아니다(기다린다). 필수 check 를 조회하지 못하면 `checks.required_unknown` 이 `true` 이고 완료가 아니다. GitHub Free 의 private 저장소처럼 요금제가 rulesets·브랜치 보호를 막으면 `checks.required_unsupported` 가 `true` 이고, 막힌 출처는 건너뛰되 다른 출처에서 읽은 필수 check 는 그대로 기다린다. 이때 리뷰 브리지 status(`ai-review`, 이름을 바꿨으면 `REVIEW_STATUS_CONTEXT`) 말고 다른 check 가 하나도 없으면 CI 가 아직 등록되지 않은 것일 수 있어 완료가 아니다(기다린다)
+- `status` 의 `complete` 가 `true` 일 때만 완료로 본다. 아래 "2라운드 이후의 완료" 를 빼면, 현재 HEAD 의 complete 보고서에 고칠 지적이 없고, PR 의 status check rollup 에 보이는 checks 가 모두 통과했고, 대상 브랜치의 필수 status check(rulesets 의 `required_status_checks` 와 브랜치 보호)가 현재 HEAD 에 모두 있고 성공한 상태다. 필수 check 가 아직 안 보이면 `checks.missing_required` 에 나오고 완료가 아니다(기다린다). 필수 check 를 조회하지 못하면 `checks.required_unknown` 이 `true` 이고 완료가 아니다. GitHub Free 의 private 저장소처럼 요금제가 rulesets·브랜치 보호를 막으면 `checks.required_unsupported` 가 `true` 이고, 막힌 출처는 건너뛰되 다른 출처에서 읽은 필수 check 는 그대로 기다린다. 이때 리뷰 브리지 status(`ai-review`, 이름을 바꿨으면 `REVIEW_STATUS_CONTEXT`) 말고 다른 check 가 하나도 없으면 CI 가 아직 등록되지 않은 것일 수 있어 완료가 아니다(기다린다)
 - 완료는 머지가 아니다. 완료 뒤 머지하지 않고, 머지 요청을 받으면 `~/.claude/docs/references/merge-readiness.md` 에 따라 최종 HEAD 기준 변경 브리프와 이해 확인 질문을 거친다
 - 다른 AI 리뷰도 신규 actionable 항목이 없어야 한다. 반복 지적/설명 완료 항목만 남은 경우는 완료로 본다
 - 수정, 코멘트, commit, push를 수행한 라운드는 완료로 보지 않는다. 다음 라운드의 `status` 로 판단한다
-- **2라운드 이후의 완료**: 2라운드 이상의 complete 보고서에 남은 지적을 모두 처리해 `record` 로 기록했고, 고친 지적이 medium·low 뿐이고, 현재 HEAD 의 로컬 검증이 `ready` 를 통과하면 새 기계 리뷰를 기다리지 않는다(`state: clear`, `local_only: true`. CI 와 필수 check 는 그대로 기다린다). critical·high 를 고쳤으면 기계 리뷰를 한 번 더 기다린다. 현재 HEAD 의 보고서가 이미 올라왔으면 그 보고서로 판단한다
+- **2라운드 이후의 완료**: 2라운드 이상의 complete 보고서에 남은 지적을 모두 처리해 `record` 로 기록했고, 고친 지적이 1건 이상이며 모두 medium·low 이고, PR 대상 브랜치를 base 로 한 현재 HEAD 의 로컬 검증이 `ready` 를 통과하면 새 기계 리뷰를 기다리지 않는다(`state: clear`, `local_only: true`. CI 와 필수 check 는 그대로 기다리고, 리뷰 status 말고 다른 check 가 하나도 없으면 완료가 아니다). 고친 지적 없이 추가한 커밋과 critical·high 의 수정은 기계 리뷰를 한 번 더 기다린다. 현재 HEAD 의 보고서가 이미 올라왔으면 그 보고서로 판단한다
 - **라운드 상한**: `state` 가 `round_cap`(기계 리뷰 3번째 라운드 이상인데 지적이 남음)이면 더 고치지 않는다. 그 라운드에 지적이 하나도 없으면 `clear` 로 나오고, `complete` 가 `true`(보고서 complete, checks 통과)면 완료로 본다. 남은 지적, 현재 HEAD, 리뷰 라운드를 정리해 사용자에게 "접근 재검토 필요"로 보고하고 루프를 멈춘다. 수정-리뷰를 계속 반복하면 리뷰어가 이전부터 있던 코드의 문제를 하나씩 더 찾아낼 뿐 수렴하지 않는다
 - `needs_user`·`legacy`·`malformed_report`·라운드 상한으로 멈출 때는 완료 신호를 내지 않고 아래 명령으로 Ralph Loop 를 멈춘다
 
