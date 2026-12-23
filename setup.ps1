@@ -229,6 +229,8 @@ $StaleFiles = @(
     "scripts\review-cycle-ralph-loop.sh",
     "scripts\check-validation-status.sh",
     "scripts\workflow-env.sh",
+    "scripts\kiro-validate.mjs",
+    "kiro-validation.json",
     "hooks\copy-plan-on-accept.sh",
     "plugins\security-guidance\hooks\security_reminder_hook.py"
 )

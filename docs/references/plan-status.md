@@ -96,7 +96,6 @@ plan-status remove [--force] [--json] [--store 경로] [--] <key>...  # 고른 T
 | `files` | Hook 이 없는 에이전트(Codex 등) | Step 갱신·`touch` 에 더해 worktree 의 바뀐 파일(추적·미추적, gitignore 제외, `tmp/plan-status` 제외) 수정 시각과 마지막 커밋 시각 |
 
 - Claude Code 용 hook(`PostToolUse`, matcher `*`, `node ~/.claude/scripts/plan-status.mjs touch`)은 `setup.sh`·`setup.ps1` 이 `install-settings.mjs --ensure-hook` 으로 넣는다. 이미 있으면 그대로 두고, 다른 hook·설정은 건드리지 않는다. `touch` 는 hook 입력(stdin JSON)의 `cwd`, 없으면 현재 디렉터리에서 위로 올라가며 `tmp/plan-status` 를 찾고, 없으면 아무것도 하지 않는다. 도구 호출마다 실행되므로 30초 안에 이미 기록했으면 다시 쓰지 않는다. 모든 저장소에서 실행되므로, 찾은 `tmp/plan-status` 의 실제 경로가 중앙 저장소 아래일 때만 쓴다(저장소에 커밋된, 다른 곳을 가리키는 링크는 따라가지 않음).
-- Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로, 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있을 때만 쓸 수 있다.
 - Hook 이 없는 에이전트는 Plan 을 등록할 때 `init --file plan.json --activity files` 로 등록한다. 나중에 바꿀 때는 `plan-status activity files|hook`.
 - `files` 기준은 파일을 읽기만 하는 조사 단계를 활동으로 보지 못한다. 그런 Step 은 중간에 `touch` 를 실행한다.
 
@@ -133,7 +132,7 @@ plan-status remove [--force] [--json] [--store 경로] [--] <key>...  # 고른 T
 
 ## 기존 작업 가져오기
 
-wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro)가 진행 중인 worktree 는 `wbs import <worktree 경로...>` 로 등록한다(경로를 주지 않으면 현재 디렉터리). 사람이 요청할 때만 실행한다. 등록은 한 번이면 되고, 다시 실행하면 등록 정보만 갱신한다.
+wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트가 진행 중인 worktree 는 `wbs import <worktree 경로...>` 로 등록한다(경로를 주지 않으면 현재 디렉터리). 사람이 요청할 때만 실행한다. 등록은 한 번이면 되고, 다시 실행하면 등록 정보만 갱신한다.
 
 - `import` 는 기록 디렉터리에 `meta.json`(`source: "imported"`, `imported_at`, 저장소·worktree 경로, 브랜치, `activity_source: "files"`)만 쓴다. Plan·상태 파일은 쓰지 않는다. worktree 에는 아무것도 쓰지 않는다(`tmp/plan-status` 링크도 만들지 않음). 메인 체크아웃과 `tmp/current-plan.md` 가 없는 곳은 건너뛴다.
 - 진행 상태는 저장하지 않고 `list`·`show`·TUI 가 읽을 때마다 추정한다. 그래서 등록한 뒤 커밋·검증 스냅샷·PR 상태가 바뀌면 다음 조회에 반영된다. TUI 는 1초마다 다시 그리며, 같은 프로세스에서 추정 결과를 5초 동안 재사용한다.
@@ -149,7 +148,6 @@ wbs 를 쓰기 전에 시작했거나 기록하지 않는 에이전트(예: Kiro
 ## 제한 사항
 
 - 저장 키는 `<메인 체크아웃 폴더 이름>/<worktree 폴더 이름>` 이다. 폴더 이름이 같은 서로 다른 저장소에서 같은 이름의 worktree 를 만들면 같은 기록 디렉터리를 함께 쓴다.
-- Kiro 는 `setup-kiro.sh` 가 스크립트를 설치하지 않으므로 같은 PC 에 `setup.sh`·`setup-codex.sh` 설치본이 있어야 쓸 수 있다.
 - `files` 활동 기준은 파일을 읽기만 하는 단계를 활동으로 보지 못한다.
 - 같은 worktree 에서 브랜치 이름을 바꾼 뒤 `link` 를 다시 실행하면 다른 작업으로 보고 멈춘다. 같은 작업이면 `meta.json` 의 `branch` 를 고치거나 기록 디렉터리를 옮긴다.
 - `branch` 가 없는 기존 기록(브랜치를 기록하기 전에 만든 것)은 같은 경로에 다른 브랜치로 만든 새 worktree 에서도 그대로 이어 쓴다. 이전 작업인지 구별할 근거가 없어서다. 그 경우 기록 디렉터리를 직접 옮기거나 지운다.
