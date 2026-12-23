@@ -173,10 +173,10 @@ git pull
 │   └── visual-qa.md            # 프론트엔드 Visual QA 검증
 ├── agents/
 │   ├── intent-validator.md     # 검증 1단계: 의도 검증
-│   ├── doc-validator.md        # 검증 2단계: 문서 검증
-│   ├── security-validator.md   # 검증 2단계: 보안 검증
-│   ├── code-simplifier.md      # 검증 2단계: 코드 단순화
-│   ├── test-validator.md       # 검증 2단계: 테스트 검증
+│   ├── doc-validator.md        # 검증 2단계: 문서 검증 (문서 변경 시)
+│   ├── security-validator.md   # 검증 2단계: 권한·보안 검증 (관련 변경 시)
+│   ├── code-simplifier.md      # Standards Review (요청 시)
+│   ├── test-validator.md       # 검증 2단계: 상태·테스트 검증 (항상)
 │   ├── cli-validator.md        # 검증 2단계: CLI 동기화 + Help 품질
 │   └── visual-qa-analyzer.md   # Visual QA 결과 분석
 ├── skills/
@@ -288,7 +288,7 @@ Codex에서는 `~/.codex/skills/*`에 전체 skill 세트를 직접 설치하고
 
 #### Kiro 검증 위임 (선택, 한시)
 
-Claude 토큰을 아끼려고 `/commit-and-verify` 의 검증 5개를 Kiro(`claude-opus-5.5`, 실패하면 `claude-opus-4.8`)에 맡깁니다. 기준은 Claude 와 같은 설치본 `~/.claude/agents/<validator>.md` 이고, 결과는 같은 게이트(`record`·`ready`)를 거칩니다. Kiro agent 는 파일 읽기만 하고(쓰기·셸·hook·MCP 없음) 저장소 밖 읽기는 Kiro 의 경로 승인(`./**`)이 거부합니다(kiro-cli 2.35.1 에서 확인). 테스트는 Kiro 가 아니라 실행기(`scripts/kiro-validate.mjs`)가 메인이 정한 명령으로 돌리고 그 로그를 Kiro 가 판정합니다. 테스트가 실패하거나 시간을 넘기면 Kiro 판정과 상관없이 FAIL 이고, 테스트 명령이 없으면 test 검증은 Claude 가 맡습니다. 각 결과의 근거 첫 줄에 `backend: kiro/<모델>` 이 남습니다.
+Claude 토큰을 아끼려고 `/commit-and-verify` 의 검증을 Kiro(`claude-opus-5.5`, 실패하면 `claude-opus-4.8`)에 맡깁니다. 기준은 Claude 와 같은 설치본 `~/.claude/agents/<validator>.md` 이고, 결과는 같은 게이트(`record`·`ready`)를 거칩니다. Kiro agent 는 파일 읽기만 하고(쓰기·셸·hook·MCP 없음) 저장소 밖 읽기는 Kiro 의 경로 승인(`./**`)이 거부합니다(kiro-cli 2.35.1 에서 확인). 테스트는 Kiro 가 아니라 실행기(`scripts/kiro-validate.mjs`)가 메인이 정한 명령으로 돌리고 그 로그를 Kiro 가 판정합니다. 테스트가 실패하거나 시간을 넘기면 Kiro 판정과 상관없이 FAIL 이고, 테스트 명령이 없으면 test 검증은 Claude 가 맡습니다. 각 결과의 근거 첫 줄에 `backend: kiro/<모델>` 이 남습니다.
 
 - 켜기: `./setup.sh --update` 로 실행기를 설치하고 `kiro-cli` 로그인 후 `./setup-kiro.sh --validation-on`. 설치본에 실행기·계약 단락이 없으면 켜지 않습니다. 읽기 전용 agent 를 설치하고 `~/.claude/kiro-validation.json` 을 `enabled: true` 로 둡니다. 기본 설치·`--update` 는 새로 켜지 않습니다. 모델·시간 제한은 스위치에 `model`·`fallback_model`·`timeout`(초) 으로 바꿀 수 있습니다.
 - 자동으로 원래대로: 스위치가 없거나 꺼졌을 때, `kiro-cli` 가 없을 때, 로그인이 끊겼을 때(`kiro-cli whoami`), agent 설정이 읽기 전용이 아닐 때, 검증 대상 저장소에 `.kiro/` 나 추적되는 심볼릭 링크가 있을 때, 바뀐 파일 이름이 비밀 파일로 보일 때(`.env*`·`*.pem`·`*.key`·`id_rsa*`·`credentials*`·`secrets*` 등)는 전부 Claude subagent 로 검증합니다. Kiro 가 시간 초과되거나 결과 형식이 틀리면 그 검증만 Claude 로 돕니다.
@@ -390,7 +390,7 @@ Plan에 따라 코드를 구현합니다.
 이 명령은 다음을 자동으로 수행합니다:
 - 커밋 생성
 - 검증 1단계: Plan 의도대로 구현되었는지 확인
-- 검증 2단계: 문서/보안/코드 품질/테스트/CLI 동기화 병렬 검증
+- 검증 2단계: 상태·테스트 검증. 권한·외부 전송 등이 바뀌면 보안, 문서가 바뀌면 문서, `.cli-sync.json` 이 켜져 있으면 CLI 동기화 검증 추가
 - 검증 3단계: 프론트엔드 변경 시 Visual QA 제안 (선택적)
 
 ### 작업 중심 명령
@@ -430,9 +430,10 @@ Plan에 따라 코드를 구현합니다.
 - **자동으로 고치는 지적**: 보고서가 partial 이 아니고, 반증을 거쳤고, 이 PR 이 만들었거나 옮겨 왔거나 출처가 불확실한(`uncertain`) 문제이며, PR 작성자가 저장소 구성원(OWNER·MEMBER·COLLABORATOR)이고, PR 이 바꾼 파일 안이면서 저장소 최상위 `.github`·`.claude`·`.codex` 디렉터리가 아닌 것(이름 끝의 `.`·공백은 지우고 대소문자 없이 비교). 지적 문장은 신뢰할 수 없는 데이터로 다룹니다. 고친 뒤 commit + push 하고 `record` 로 처리 결과를 남깁니다.
 - **고치지 않는 지적**: 이 PR 이전 코드의 문제(carryover 로 기록), 오탐 판정, 해결됨, 이미 틀림·의도됨·상관없음으로 기록한 것(그 파일이 바뀌면 다시 엽니다. 기록에 기준 HEAD 가 없거나 그 커밋이나 PR HEAD 를 로컬에서 찾지 못해도 다시 엽니다).
 - **사람에게 넘기는 경우**: 자동으로 고치지 않을 지적만 남았거나(각 지적의 `hold` 가 이유: partial 보고서, 미검증, 출처 미상, 외부 작성자, 민감 디렉터리, PR 파일 정보 없음, PR 파일 밖, 모양 불량. 모양 불량은 해결됨 등 다른 판정보다 먼저 봅니다), 기계 리뷰 3라운드에도 지적이 남았거나, 가장 최근 보고서가 블록 없는 예전 형식이거나, 현재 HEAD 보고서보다 뒤에 올라온 보고서가 깨졌거나 현재 HEAD 보고서의 최상위 필드가 틀렸을 때(이전 보고서로 대신 판단하지 않음). 이때는 완료 신호 없이 루프를 멈춥니다.
+- **기본 2라운드**: 2라운드 이상의 지적을 모두 처리했고 고친 것이 medium·low 뿐이면, 새 기계 리뷰를 기다리지 않고 현재 HEAD 의 로컬 검증(`ready`)과 CI 로 완료합니다(`local_only: true`). critical·high 를 고쳤으면 한 번 더 기다립니다. 리뷰 브리지는 push 마다 실행되므로, 이 규칙은 기다리는 횟수를 줄일 뿐 브리지의 실행 횟수를 제한하지 않습니다.
 - **3라운드부터는 바뀐 부분만**: 기계 리뷰는 브리지 설정 `REVIEW_FULL_ROUNDS`(기본 2) 라운드까지 PR 전체를 리뷰하고, 그다음 라운드(기본 3라운드)부터는 직전 리뷰 HEAD 이후 바뀐 줄(±3줄)에 대한 새 지적만 보고합니다. 그 밖의 새 지적은 보고서에 `이전 코드에 대한 새 지적 N건` 으로 건수만 나오고 블록에는 들어가지 않으므로, `review-findings.mjs` 의 완료 판정을 막지 않습니다. N 이 0 보다 크면 사람이 판단해 필요하면 별도 이슈로 남깁니다. 이전 리뷰의 지적은 계속 이어받아 해결 여부를 판정합니다. 직전 HEAD 를 가져올 수 없거나 force-push·rebase 로 조상이 아니면 전체 리뷰로 돌아갑니다. 보고서 리뷰 범위 절의 `리뷰 방식` 줄로 어느 쪽인지 확인합니다. 이 동작은 리뷰 브리지(`llm-cli-bridge`)에 이 변경이 배포된 뒤부터 적용되며, `리뷰 방식` 줄이 없으면 그 브리지는 라운드와 상관없이 전체 리뷰를 합니다.
 - **리뷰 진행 표시**: 기계 리뷰는 PR 을 열 때, push 마다, draft 를 ready 로 바꿀 때, PR 을 다시 열 때 돕니다. 리뷰 브리지는 리뷰하는 HEAD 에 commit status `ai-review` 를 겁니다(`pending` → `success`: 활성 지적 N건 / `failure`: 실패 사유 / `error`: HEAD 가 바뀌어 중단). PR 커밋 옆 체크에서 리뷰가 진행 중인지, 실패했는지 봅니다(브리지 GitHub App 에 Commit statuses 쓰기 권한이 있어야 보이며, 없으면 리뷰만 돌고 status 는 생략됩니다. 이름은 브리지 `REVIEW_STATUS_CONTEXT` 로 바꿀 수 있고 기본값이 `ai-review` 입니다). 기본으로는 merge 를 막지 않으며, 저장소가 이 status 이름(`REVIEW_STATUS_CONTEXT` 와 같은 값)을 required check 로 등록하면 `review-findings.mjs` 의 완료 판정도 이 status 를 기다립니다.
-- **완료**: `status` 의 `complete` 가 `true`(현재 HEAD 의 complete 보고서에 고칠 지적이 없고, status check rollup 에 보이는 checks 가 통과하고, 대상 브랜치의 필수 status check(rulesets·브랜치 보호)가 현재 HEAD 에 있고 성공. 필수 check 를 조회하지 못하면 완료가 아님. GitHub Free 의 private 저장소처럼 요금제가 rulesets·브랜치 보호를 막으면 `checks.required_unsupported` 이고 막힌 출처만 건너뜀. 이때 리뷰 브리지 status 말고 다른 check 가 없으면 완료가 아님)이고 다른 AI 리뷰에도 새 지적이 없을 때만 `<promise>REVIEW COMPLETE</promise>`를 출력해 Ralph Loop가 종료됩니다.
+- **완료**: `status` 의 `complete` 가 `true`(위 `local_only` 경우이거나, 현재 HEAD 의 complete 보고서에 고칠 지적이 없고, status check rollup 에 보이는 checks 가 통과하고, 대상 브랜치의 필수 status check(rulesets·브랜치 보호)가 현재 HEAD 에 있고 성공. 필수 check 를 조회하지 못하면 완료가 아님. GitHub Free 의 private 저장소처럼 요금제가 rulesets·브랜치 보호를 막으면 `checks.required_unsupported` 이고 막힌 출처만 건너뜀. 이때 리뷰 브리지 status 말고 다른 check 가 없으면 완료가 아님)이고 다른 AI 리뷰에도 새 지적이 없을 때만 `<promise>REVIEW COMPLETE</promise>`를 출력해 Ralph Loop가 종료됩니다.
 - **머지 전 이해 확인**: 완료는 머지가 아닙니다. 머지를 요청하면 agent 가 최종 HEAD 기준 변경 브리프(무엇이·왜 바뀌었나, 바뀐 불변식과 지키는 곳, 검사가 놓칠 수 있는 것과 다루는 법, 실패하면 보이는 것과 되돌리는 법, 일하는 방식의 변화, 리뷰 중에 바뀐 것)를 보여주고 이해 확인 질문을 합니다. 질문 수는 `node scripts/merge-brief.mjs tier --pr <N> --repo <o/r>` 이 바뀐 파일 경로·줄 수로 정하는 최소값입니다. 최상위 README·CHANGELOG·LICENSE 와 `docs/`(`docs/references/` 제외)의 텍스트 문서(.md·.txt·.rst)만 바뀌면 0, 그 밖의 파일은 1~3, 검증·설치·hook·권한·자격 증명 등 민감 경로는 4~5 입니다(전체 목록은 스크립트 머리말). 경로 이름만 보는 최소값이라 보안 게이트가 아니며, diff 가 위험해 보이면 agent 가 늘립니다. 도구가 실패하면 결과를 내지 않으므로 agent 가 4개로 봅니다. 질문은 브리프만 읽은 사람이 답할 수 있는 개념(무엇을 왜 바꿨나, 불변식, 실패와 되돌리기, 검사 한계, 일하는 방식의 변화)만 묻고, 코드 문법·엣지 케이스 같은 세부는 묻지 않습니다. 답이 틀리면 그 부분을 설명하고 다시 확인한 뒤 진행하며, 브리프·질문·답은 PR 코멘트(`<!-- merge-readiness:v1 head=<sha> -->`)로 남습니다. 기록 뒤 새 커밋이 오면 다시 합니다. agent 가 따르는 절차이며 hook·스크립트가 머지를 막지는 않습니다. 절차는 `docs/references/merge-readiness.md`.
 
 ## 프로젝트별 설정
@@ -505,7 +506,7 @@ npm install -g @nanonets/graft@0.30.1
 | 검증 | 시점 | 방식 |
 |-----|------|------|
 | security-guidance | 파일 편집 **전** | PreToolUse Hook (`security-reminder.mjs`, Node) |
-| security-validator | 커밋 **후** | Subagent 검증 |
+| security-validator | 커밋 **후**, 권한·외부 전송 등 관련 변경 시 | Subagent 검증 |
 
 ### 감지 항목
 

@@ -282,6 +282,39 @@ check('round cap stops fixing while findings remain; a clean report at the cap s
   assert.deepEqual(pending.checks.not_passed, ['ci']);
 });
 
+// 2라운드 지적을 고친 HEAD 는 기계 리뷰를 다시 기다리지 않고 로컬 검증으로 완료한다. critical·high 를 고쳤으면 기다린다.
+check('fixes after round 2 complete on local validation unless a high finding was fixed', () => {
+  const at = '2026-10-27T01:00:00Z', later = '2026-10-27T02:00:00Z', earlier = '2026-10-27T00:00:00Z';
+  const local = ({ round = 2, severity = 'medium', fields = {}, decision = { decision: 'fixed', at: later }, validated = true, report = {}, ...rest } = {}) => judge({
+    headSha: HEAD, comments: [bot(1, at, block({ head_sha: OLD, round, findings: [finding('f1', { severity, ...fields })], ...report }))],
+    ledger: { decisions: decision ? { f1: decision } : {} }, locallyValidated: () => validated, ...rest,
+  });
+  const done = local();
+  assert.equal(done.state, 'clear');
+  assert.equal(done.local_only, true);
+  assert.equal(done.complete, true);
+  assert.equal(local({ round: 3 }).complete, true);
+  assert.equal(local({ decision: { decision: 'wrong', head_sha: OLD, at: later }, severity: 'high' }).complete, true);
+  // 이 HEAD 의 리뷰 status 는 기다리지 않지만 CI 와 필수 check 는 기다린다.
+  const review = { name: 'ai-review', state: 'PENDING' };
+  assert.equal(local({ checks: [review, { name: 'ci', conclusion: 'SUCCESS' }] }).complete, true);
+  assert.equal(local({ checks: [review, { name: 'ci', state: 'PENDING' }] }).complete, false);
+  assert.equal(local({ checks: [review], requiredChecks: ['ai-review'] }).complete, false);
+  assert.equal(local({ checks: [review], requiredUnsupported: true }).complete, false);
+  for (const [name, options] of Object.entries({
+    'round 1': { round: 1 }, 'high fixed': { severity: 'high' }, 'critical fixed': { severity: 'critical' }, 'unknown severity': { severity: 'urgent' },
+    'not recorded': { decision: null }, 'recorded before the report': { decision: { decision: 'fixed', at: earlier } }, 'no time': { decision: { decision: 'fixed' } },
+    'needs a person': { fields: { verification: 'unverified' } }, 'partial report': { report: { completeness: 'partial' } }, 'not validated': { validated: false },
+  })) {
+    const r = local(options);
+    assert.equal(r.state, 'waiting', name);
+    assert.equal(r.complete, false, name);
+  }
+  // 현재 HEAD 의 보고서가 이미 있으면 그 보고서로 판단한다.
+  const reviewed = judge({ headSha: HEAD, comments: [bot(1, at, block({ head_sha: OLD, round: 2 })), bot(2, later, block({ head_sha: HEAD, round: 3, findings: [finding('new')] }))], locallyValidated: () => true });
+  assert.equal(reviewed.state, 'round_cap');
+});
+
 // #23: n8n 이 push 마다 리뷰를 부르면 이전 HEAD 리뷰가 늦게 끝나 현재 HEAD 보고서 뒤에 올라올 수 있다(finding-0d37579fbe1e736c).
 check('a late report of an earlier head does not hide the current head report', () => {
   const r = judge({ headSha: HEAD, comments: [

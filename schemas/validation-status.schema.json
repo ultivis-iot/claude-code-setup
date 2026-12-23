@@ -36,7 +36,6 @@
         "intent-validator",
         "doc-validator",
         "security-validator",
-        "code-simplifier",
         "test-validator"
       ],
       "properties": {

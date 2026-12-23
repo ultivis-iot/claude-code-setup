@@ -6,8 +6,10 @@ import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync, exist
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const required = ['intent-validator', 'doc-validator', 'security-validator', 'code-simplifier', 'test-validator'];
-const known = [...required, 'cli-validator', 'visual-qa'];
+const required = ['intent-validator', 'test-validator'];
+// Must be reported, but may be SKIP with the reason as evidence when the change does not need them.
+const conditional = ['doc-validator', 'security-validator'];
+const known = [...required, ...conditional, 'code-simplifier', 'cli-validator', 'visual-qa'];
 const statuses = ['PASS', 'WARN', 'FAIL', 'SKIP'];
 const schema = JSON.parse(readFileSync(new URL('../schemas/validation-status.schema.json', import.meta.url)));
 const fail = message => { throw new Error(message); };
@@ -78,6 +80,11 @@ function check(data) {
   }
 }
 
+function docsChanged(repo, { base_sha, head_sha }) {
+  // --no-renames: a document renamed to another extension still counts as a changed document.
+  return git(repo, 'diff', '--name-only', '--no-renames', `${base_sha}...${head_sha}`, '--', ':(top,icase)*.md', ':(top,icase)*.mdx', ':(top,icase)*.rst', ':(top,icase)*.adoc') !== '';
+}
+
 function ready(data, repo, base) {
   check(data);
   same(capture(repo, base || data.snapshot.base_branch), data.snapshot);
@@ -86,6 +93,7 @@ function ready(data, repo, base) {
   for (const name of [...required, ...(data.snapshot.cli_required ? ['cli-validator'] : [])]) {
     if (!['PASS', 'WARN'].includes(data.results[name])) fail(`Required validation did not execute: ${name}`);
   }
+  if (data.results['doc-validator'] === 'SKIP' && docsChanged(repo, data.snapshot)) fail('Required validation did not execute: doc-validator (documents changed)');
 }
 
 // REVIEW.md as the remote default branch has it: the branch under review cannot rewrite its own policy, and

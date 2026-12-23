@@ -24,7 +24,7 @@ Key expectations:
 - For an implementation Task that is a reproducible bug fix, a logic change, or a public interface change in a repository with a runnable test setup, use `tdd` and name the seams under test in the plan's verification.
 - Preserve the approved plan in `tmp/current-plan.md` (see "Plan 승인 뒤" below).
 - Validation is a gate, not a summary. If intent validation fails, stop and fix the implementation before moving on.
-- Quality validation should cover docs, security, code simplicity, tests, and CLI sync when relevant.
+- Quality validation always covers state handling and tests; it adds security, docs, and CLI sync when the change touches them. The Standards Review runs only on request.
 - Frontend changes should trigger a suggestion for Visual QA instead of being ignored.
 
 ## Plan 작성

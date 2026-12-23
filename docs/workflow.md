@@ -206,7 +206,7 @@ Task PR의 리뷰 코멘트가 Story 전체 설계나 다른 Task 범위에 해�
 | 명령어 | 역할 |
 |---|---|
 | `/issue` | 현재 브랜치의 Github Issue + Notion 컨텍스트 |
-| `/commit-and-verify` | 검증 5종 + Task 코멘트 자동 동기화 |
+| `/commit-and-verify` | 의도·상태·테스트 검증(변경에 따라 보안·문서 추가) + Task 코멘트 자동 동기화 |
 | `/create-pr` | PR 생성 |
 
 ### 셸 명령어 (dev-tools, 사용자 주도)
@@ -242,7 +242,7 @@ dw ub-234                          # 프로젝트별 .isaac/dw.sh 실행
 /issue
 
 # 마무리
-/commit-and-verify                 # 검증 5종 + Task 코멘트
+/commit-and-verify                 # 검증 + Task 코멘트
 /create-pr                         # PR 생성
 # → n8n이 AI 리뷰 자동 수행, 머지 시 Task 완료 처리
 

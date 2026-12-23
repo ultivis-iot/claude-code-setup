@@ -1,6 +1,6 @@
 ---
 name: code-simplifier
-description: Standards Review. 저장소 규칙과 코드 스멜 기준으로 변경사항을 검증. 검증 2단계에서 병렬 실행.
+description: Standards Review. 저장소 규칙과 코드 스멜 기준으로 변경사항을 검증. 기본 검증에는 포함되지 않으며 사용자가 요청할 때 실행.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

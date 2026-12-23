@@ -2,7 +2,7 @@
 // 검증 리뷰를 Kiro CLI 에 맡기는 선택 실행기(Claude Code 전용, 한시). 검증 계약(validation-contract.md) 5단계가 부른다.
 //
 //   node kiro-validate.mjs run --repo <repo> --snapshot tmp/validation-snapshot.json --policy tmp/review-policy.json
-//                              --validators <intent|doc,security,code-simplifier,test> [--plan tmp/current-plan.md]
+//                              --validators <intent|test[,security][,doc][,code-simplifier]> [--plan tmp/current-plan.md]
 //                              [--test "<명령>"] --out tmp/kiro/results.json
 //
 // 스위치 ~/.claude/kiro-validation.json(`./setup-kiro.sh --validation-on` 이 만듦)이 없거나 꺼져 있거나, kiro-cli 가 없거나 로그인이 끊겼거나, Kiro agent 설정이

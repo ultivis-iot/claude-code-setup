@@ -32,7 +32,7 @@ function fixture() {
   git(repo, 'switch', '-qc', 'feature');
   mkdirSync(path.join(repo, 'tmp'));
   writeFileSync(path.join(repo, 'tmp/current-plan.md'), '# Approved fixture plan\n');
-  const results = Object.fromEntries(['intent-validator', 'doc-validator', 'security-validator', 'code-simplifier', 'test-validator'].map(name => [name, { status: 'PASS', evidence: ['Fixture review/test log'] }]));
+  const results = Object.fromEntries(['intent-validator', 'doc-validator', 'security-validator', 'test-validator'].map(name => [name, { status: 'PASS', evidence: ['Fixture review/test log'] }]));
   const invoke = (...args) => run(process.execPath, [gate, ...args, '--repo', repo], repo);
   const snapshot = () => ok(invoke('snapshot', '--base', 'main', '--out', 'tmp/snapshot.json'));
   const record = () => {
@@ -56,13 +56,35 @@ try {
   assert.equal(valid.readStatus().overall, 'WARN');
   ok(valid.ready());
 
-  for (const name of ['doc-validator', 'security-validator', 'code-simplifier', 'test-validator']) {
-    const f = fixture();
-    f.snapshot();
-    f.results[name].status = 'SKIP';
-    ok(f.record());
-    rejected(f.ready(), /did not execute/);
-  }
+  const skipped = fixture();
+  skipped.snapshot();
+  skipped.results['test-validator'].status = 'SKIP';
+  ok(skipped.record());
+  rejected(skipped.ready(), /did not execute: test-validator/);
+
+  // Conditional reviews may be SKIP with a reason; the documentation review only while no document changed.
+  const conditional = fixture();
+  conditional.results['doc-validator'].status = 'SKIP';
+  conditional.results['security-validator'].status = 'SKIP';
+  writeFileSync(path.join(conditional.repo, 'code.txt'), 'changed\n');
+  git(conditional.repo, 'commit', '-qam', 'test: code only');
+  conditional.snapshot();
+  ok(conditional.record());
+  ok(conditional.ready());
+  mkdirSync(path.join(conditional.repo, 'docs'));
+  writeFileSync(path.join(conditional.repo, 'docs/Guide.MD'), '# Guide\n');
+  git(conditional.repo, 'add', '.');
+  git(conditional.repo, 'commit', '-qm', 'test: document');
+  conditional.snapshot();
+  ok(conditional.record());
+  rejected(conditional.ready(), /doc-validator \(documents changed\)/);
+  conditional.results['doc-validator'].status = 'PASS';
+  ok(conditional.record());
+  ok(conditional.ready());
+  // An on-request Standards Review is still accepted, and its FAIL still blocks.
+  conditional.results['code-simplifier'] = { status: 'FAIL', evidence: ['Standards review log'] };
+  ok(conditional.record());
+  rejected(conditional.ready(), /failed/);
   const failed = fixture();
   failed.snapshot();
   failed.results['security-validator'].status = 'FAIL';
