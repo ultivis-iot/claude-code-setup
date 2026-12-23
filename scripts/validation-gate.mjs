@@ -83,7 +83,8 @@ function check(data) {
 const DOCS = ['*.md', '*.mdx', '*.rst', '*.adoc'];
 function changed(repo, { base_sha, head_sha }, ...paths) {
   // --no-renames: a document renamed to another extension still counts as a changed document.
-  return git(repo, 'diff', '--name-only', '--no-renames', `${base_sha}...${head_sha}`, '--', ...paths) !== '';
+  // --ignore-submodules=none: diff.ignoreSubmodules must not hide a submodule update.
+  return git(repo, 'diff', '--name-only', '--no-renames', '--ignore-submodules=none', `${base_sha}...${head_sha}`, '--', ...paths) !== '';
 }
 const docsChanged = (repo, snapshot) => changed(repo, snapshot, ...DOCS.map(glob => `:(top,icase)${glob}`));
 const codeChanged = (repo, snapshot) => changed(repo, snapshot, ':(top)', ...DOCS.map(glob => `:(top,icase,exclude)${glob}`));
@@ -96,7 +97,8 @@ function testsRan(data, repo) {
     return;
   }
   if (!run.command?.trim() || !Number.isInteger(run.exit_code)) fail('test-validator is missing the test command or exit code (test_execution); do not hide the exit code behind a pipe.');
-  if (run.exit_code !== 0 && !run.pre_existing_failures?.length) fail(`Tests exited with ${run.exit_code} and no pre-existing failures are recorded.`);
+  // One listed old failure cannot vouch for the rest of a failing run, so the recorded run must be clean.
+  if (run.exit_code !== 0) fail(`Tests exited with ${run.exit_code}. If only tests that also fail on the base commit remain, list them in pre_existing_failures and record a run without them.`);
 }
 
 function ready(data, repo, base) {

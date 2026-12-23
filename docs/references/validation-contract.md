@@ -31,7 +31,7 @@ node "$WF/scripts/validation-gate.mjs" policy --repo <repo> --snapshot tmp/valid
    | 리뷰 | 실행 조건 |
    |---|---|
    | `intent-validator` (Spec Review) | 항상 |
-   | `test-validator` (상태·테스트) | 항상. 추가·수정한 통합 테스트는 실행해 통과해야 한다. 기존 실패는 base 에서도 실패한다는 실행 근거와 함께 따로 표시한다 |
+   | `test-validator` (상태·테스트) | 항상. 추가·수정한 통합 테스트는 실행해 통과해야 한다. 기존 실패는 base 에서도 실패한다는 실행 근거와 함께 따로 표시하고, 그 테스트를 뺀 실행의 종료 코드 0 을 기록한다 |
    | `security-validator` | 권한 검사, 데이터 조회·변경 범위, 공유, 내보내기·외부 전송, 인증·비밀값, 외부 입력으로 만드는 명령·쿼리·경로·URL 중 하나라도 바뀌면 실행. 판단이 애매하면 실행 |
    | `doc-validator` | 문서(`.md`·`.mdx`·`.rst`·`.adoc`)가 바뀌면 실행 |
    | `code-simplifier` (Standards Review) | 사용자가 요청할 때만. 결과 입력에서 생략할 수 있다 |
@@ -66,7 +66,7 @@ node "$WF/scripts/validation-gate.mjs" ready tmp/validation-status.json --repo <
 ## 게이트 의미
 
 - `check`: v2 스키마, 결과 집계 일치, 근거 존재를 검사한다. PR 준비 완료를 뜻하지 않는다.
-- `ready`: 의도 PASS, 필수 리뷰(`intent-validator`·`test-validator`, CLI 설정 시 `cli-validator`) PASS/WARN, FAIL 없음, 문서 외 파일이 바뀌었으면 `test_execution` 의 명령과 종료 코드(0 이 아니면 기존 실패 목록), 문서가 바뀌었으면 `doc-validator` PASS/WARN, 동일 repository/branch/HEAD/base/Plan/CLI 설정, clean worktree, 기록한 리뷰 정책(읽은 커밋·출처·해시)이 현재 기본 브랜치 tip 의 `REVIEW.md` 와 같은지를 추가 검사한다.
+- `ready`: 의도 PASS, 필수 리뷰(`intent-validator`·`test-validator`, CLI 설정 시 `cli-validator`) PASS/WARN, FAIL 없음, 문서 외 파일이 바뀌었으면 `test_execution` 의 명령과 종료 코드 0, 문서가 바뀌었으면 `doc-validator` PASS/WARN, 동일 repository/branch/HEAD/base/Plan/CLI 설정, clean worktree, 기록한 리뷰 정책(읽은 커밋·출처·해시)이 현재 기본 브랜치 tip 의 `REVIEW.md` 와 같은지를 추가 검사한다.
 - `record`: 시작 스냅샷과 종료 상태가 일치하고, `--policy` 결과가 현재 기본 브랜치 tip 의 `REVIEW.md` 와 같을 때만 결과를 저장한다.
 - `ready` 를 통과하기 전에는 push 하지 않고 draft 를 포함해 PR 을 만들지 않는다(push 마다 기계 리뷰가 실행된다). 결과가 FAIL이거나 필수 리뷰가 SKIP인 경우도 같다. 메인 에이전트가 수정하고 커밋한 뒤 새 스냅샷으로 다시 검증한다.
 - 기존 v1 결과는 재사용하지 않고 검증을 다시 실행한다.

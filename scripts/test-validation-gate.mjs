@@ -102,9 +102,22 @@ try {
     rejected(execution({ ran: true, command: 'npm test | tail', exit_code: null }), /command or exit code/);
     rejected(execution({ ran: true, command: ' ', exit_code: 0 }), /command or exit code/);
     rejected(execution({ ran: true, command: 'npm test', exit_code: 1 }), /exited with 1/);
-    ok(execution({ ran: true, command: 'npm test', exit_code: 1, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }));
+    // A listed old failure does not excuse a failing run; the run without it does pass.
+    rejected(execution({ ran: true, command: 'npm test', exit_code: 1, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }), /exited with 1/);
+    ok(execution({ ran: true, command: 'npm test -- --skip old', exit_code: 0, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }));
     ok(execution({ ran: true, command: 'npm test', exit_code: 0 }));
   }
+  // A submodule update needs a test run even when the repository hides submodule changes.
+  const submodule = fixture();
+  git(submodule.repo, 'config', 'diff.ignoreSubmodules', 'all');
+  git(submodule.repo, 'switch', '-qc', 'gitlink', 'main');
+  mkdirSync(path.join(submodule.repo, 'sub'));
+  git(submodule.repo, 'update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},sub`);
+  git(submodule.repo, 'commit', '-qm', 'test: gitlink');
+  delete submodule.results['test-validator'].test_execution;
+  submodule.snapshot();
+  ok(submodule.record());
+  rejected(submodule.ready(), /no test run/);
   // Renaming a document to another extension still needs the documentation review.
   const renamed = fixture();
   git(renamed.repo, 'switch', '-q', 'main');

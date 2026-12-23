@@ -12,7 +12,7 @@
 // 참고로만 읽고 현재 HEAD 의 완료 증거로 쓰지 않는다. record 는 지적별 처리 결과를
 // tmp/review-findings-<PR>.json 에 남긴다(오탐률 집계의 원천이자 같은 지적을 다시 고치지
 // 않기 위한 기록). stop-loop 는 완료 신호 없이 Ralph Loop 를 멈춘다(사람에게 넘기거나 라운드
-// 상한에 닿았을 때). --input 은 gh 대신 {head_sha, base_ref, comments, checks, files, author_association, required_checks} JSON 을 읽는다(테스트용,
+// 상한에 닿았을 때). --input 은 gh 대신 {head_sha, comments, checks, files, author_association, required_checks} JSON 을 읽는다(테스트용,
 // required_checks 가 없으면 필수 check 가 없는 것으로 본다. required_checks_unsupported 는 요금제 때문에 필수 check 를 둘 수 없는 저장소다).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -22,8 +22,6 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_BOT = "isaac-notion-bot";
 export const DEFAULT_ROUND_CAP = 3;
-// 이 라운드부터는 지적을 고친 새 HEAD 를 로컬 검증으로 완료할 수 있다(critical·high 를 고쳤으면 기계 리뷰를 한 번 더 기다린다).
-const LOCAL_COMPLETION_ROUND = 2;
 // 리뷰 브리지가 현재 HEAD 에 거는 commit status 이름. 브리지의 REVIEW_STATUS_CONTEXT 와 같은 값이다.
 export const DEFAULT_REVIEW_STATUS = "ai-review";
 const DECISIONS = new Set(["fixed", "wrong", "intentional", "irrelevant"]);
@@ -156,34 +154,12 @@ function classify(finding, { ledger, changedSince, partial, prFiles, authorAssoc
   return { list: entry.hold ? "needs_user" : "to_fix", entry };
 }
 
-// 이전 HEAD 보고서의 지적을 모두 처리해 다음 기계 리뷰를 기다리지 않아도 되는가. 이전 HEAD 리뷰가 늦게 끝나 더 새 라운드의
-// 보고서 뒤에 올라올 수 있으므로, 가장 높은 라운드의 첫 보고서부터 그 뒤의 보고서를 모두 본다. 고쳤다는 기록은 그 보고서
-// 뒤에 현재 HEAD 에서 남긴 것만 인정하고(수정 커밋이 빠지거나 되돌려진 HEAD 는 다시 확인해 기록해야 한다), 고친 지적의 심각도가 medium·low 가 아니면(모르는 값 포함) 기다린다. 고친 지적이 하나도 없으면 새
-// HEAD 는 지적의 수정이 아니므로 기다린다. 처리했으면 가장 높은 라운드를, 아니면 null 을 돌려준다.
-function handledLocally(reports, headSha, options) {
-  const readable = reports.filter((r) => r.block);
-  if (readable.some((r) => reportProblem(r.block))) return null;
-  let fixed = 0;
-  const lastRound = Math.max(...readable.map((r) => r.block.round));
-  const handled = readable.slice(readable.findIndex((r) => r.block.round === lastRound)).every(({ block, created_at }) =>
-    block.completeness === "complete" && block.round >= LOCAL_COMPLETION_ROUND && block.findings.every((finding) => {
-      const { list, entry } = classify(finding, { ...options, partial: false });
-      if (list === "needs_user") return false;
-      if (list !== "to_fix") return true;
-      fixed++;
-      return entry.reopened?.decision === "fixed" && entry.reopened.head_sha === headSha && Date.parse(entry.reopened.at) > Date.parse(created_at) && ["medium", "low"].includes(finding.severity);
-    }));
-  return handled && fixed ? lastRound : null;
-}
-
 /**
  * 현재 HEAD 에 대한 리뷰 상태를 판정한다.
  * state: no_review | waiting | legacy | malformed_report | needs_user | actionable | round_cap | clear
  *   malformed_report 현재 HEAD 보고서보다 뒤에 올라온 봇 보고서의 블록이 깨졌거나(블록이 둘 이상인 것 포함)
  *            현재 HEAD 보고서의 최상위 필드가 틀렸다. 사람에게 넘긴다.
  *   waiting   현재 HEAD 를 리뷰한 블록이 아직 없다(이전 HEAD 보고서만 있음).
- *   clear + local_only  현재 HEAD 의 보고서는 없지만 2라운드 이상의 complete 보고서에 남은 지적을 모두 처리했고(고친
- *             것은 medium·low 뿐), 현재 HEAD 가 로컬 검증(validation-gate ready)을 통과했다.
  *   legacy    가장 최근 봇 보고서에 블록이 없다(예전 형식). 지적은 참고용이고 완료 증거가 아니다.
  *   needs_user 자동으로 고치지 않을 지적만 남았다. 각 지적의 hold 가 이유다.
  *   actionable 이번 라운드에 고칠 지적이 있다.
@@ -199,7 +175,7 @@ function handledLocally(reports, headSha, options) {
  * resolved·rejected·pre_existing 은 리뷰 봇(통합 pass)의 판정을 그대로 믿는다. 완료는 merge 전 사람 확인을
  * 대신하지 않는다.
  */
-export function assess({ headSha, comments, checks = [], requiredChecks = null, requiredUnsupported = false, reviewStatus = DEFAULT_REVIEW_STATUS, bot = DEFAULT_BOT, ledger = { decisions: {} }, roundCap = DEFAULT_ROUND_CAP, changedSince = () => false, prFiles = null, authorAssociation = null, locallyValidated = () => false }) {
+export function assess({ headSha, comments, checks = [], requiredChecks = null, requiredUnsupported = false, reviewStatus = DEFAULT_REVIEW_STATUS, bot = DEFAULT_BOT, ledger = { decisions: {} }, roundCap = DEFAULT_ROUND_CAP, changedSince = () => false, prFiles = null, authorAssociation = null }) {
   const reports = comments
     .filter((c) => c.login === bot && isReport(c.body))
     .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
@@ -228,21 +204,7 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
     if (!report.block) return { ...base, state: "malformed_report", report: { comment_id: report.comment_id, head_sha: null, reason: "block could not be read" } };
     if (report.block.head_sha === headSha) { current = report; break; }
   }
-  const files = prFiles ? new Set(prFiles) : null;
-  // 요금제 때문에 필수 check 를 읽지 못한 저장소는 리뷰 브리지 status 말고 다른 check 가 하나도 없으면 CI 가 아직
-  // 등록되지 않은 것일 수 있어 완료로 보지 않는다(리뷰 status 는 리뷰가 끝나면 생기므로 CI 등록의 증거가 아니다).
-  // 이름이 같은 check run 은 CI 작업이므로 리뷰 status 로 보지 않는다.
-  const isReview = (c) => c.name === reviewStatus && !c.check_run;
-  const otherChecks = checks.some((c) => !isReview(c));
-  const checksDone = (pending) => pending.length === 0 && requiredChecks !== null && missingRequired.length === 0 && (otherChecks || requiredUnsupported !== true);
-  if (!current) {
-    const waiting = { ...base, state: "waiting", report: { comment_id: newest.comment_id, head_sha: newest.block?.head_sha ?? null } };
-    const round = handledLocally(reports, headSha, { ledger, changedSince, prFiles: files, authorAssociation });
-    if (round === null || !locallyValidated()) return waiting;
-    // 이 HEAD 의 기계 리뷰는 기다리지 않으므로 그 status 는 뺀다. 필수 check 로 등록돼 있으면 missingRequired 가 기다린다.
-    // push 직후에도 판정하므로 다른 check 가 하나도 없으면 CI 등록 전으로 본다(CI 가 없는 저장소는 기계 리뷰를 기다린다).
-    return { ...waiting, state: "clear", local_only: true, round, complete: otherChecks && checksDone(pendingChecks.filter((c) => !isReview(c))) };
-  }
+  if (!current) return { ...base, state: "waiting", report: { comment_id: newest.comment_id, head_sha: newest.block?.head_sha ?? null } };
   const problem = reportProblem(current.block);
   if (problem) return { ...base, state: "malformed_report", report: { comment_id: current.comment_id, head_sha: current.block.head_sha ?? null, reason: problem } };
 
@@ -251,6 +213,7 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   out.round = block.round;
   out.round_cap_reached = block.round >= roundCap;
   const partial = block.completeness !== "complete";
+  const files = prFiles ? new Set(prFiles) : null;
   for (const finding of block.findings) {
     const { list, entry } = classify(finding, { ledger, changedSince, partial, prFiles: files, authorAssociation });
     out[list].push(entry);
@@ -258,7 +221,10 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   // 상한 라운드에 지적이 남았으면 더 고치지 않고 사람에게 넘긴다.
   if (out.round_cap_reached && out.to_fix.length + out.needs_user.length) out.state = "round_cap";
   else out.state = out.to_fix.length ? "actionable" : out.needs_user.length ? "needs_user" : "clear";
-  out.complete = out.state === "clear" && !partial && checksDone(pendingChecks);
+  // 요금제 때문에 필수 check 를 읽지 못한 저장소는 리뷰 브리지 status 말고 다른 check 가 하나도 없으면 CI 가 아직
+  // 등록되지 않은 것일 수 있어 완료로 보지 않는다(리뷰 status 는 리뷰가 끝나면 생기므로 CI 등록의 증거가 아니다).
+  const noChecksYet = requiredUnsupported === true && !checks.some((c) => c.name !== reviewStatus);
+  out.complete = out.state === "clear" && !partial && pendingChecks.length === 0 && requiredChecks !== null && missingRequired.length === 0 && !noChecksYet;
   return out;
 }
 
@@ -370,14 +336,6 @@ function repoRoot() {
   return r.status === 0 ? r.stdout.trim() : process.cwd();
 }
 
-// 로컬 체크아웃이 PR HEAD 이고, PR 의 대상 브랜치를 base 로 한 그 HEAD 의 검증 결과가 게이트의 ready 를 통과하는가.
-function passesLocalGate(headSha, baseRef) {
-  const root = repoRoot();
-  if (!baseRef || gitOk(["rev-parse", "HEAD"]).stdout?.trim() !== headSha) return false;
-  const gate = join(dirname(fileURLToPath(import.meta.url)), "validation-gate.mjs");
-  return spawnSync(process.execPath, [gate, "ready", join(root, "tmp", "validation-status.json"), "--repo", root, "--base", `origin/${baseRef}`], { encoding: "utf8" }).status === 0;
-}
-
 const ledgerPath = (pr) => join(repoRoot(), "tmp", `review-findings-${pr}.json`);
 
 function readLedger(pr) {
@@ -391,11 +349,11 @@ function loadFromGitHub(pr, repo) {
   const view = JSON.parse(gh(["pr", "view", String(pr), "--repo", slug, "--json", "headRefOid,baseRefName,statusCheckRollup,files"]));
   const comments = gh(["api", `repos/${slug}/issues/${pr}/comments`, "--paginate", "--jq", ".[] | {id, created_at, login: .user.login, body} | tojson"])
     .split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const checks = (view.statusCheckRollup || []).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion, state: c.state, check_run: c.__typename === "CheckRun" }));
+  const checks = (view.statusCheckRollup || []).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion, state: c.state }));
   // gh pr view 에는 작성자와 저장소의 관계가 없어 REST 응답에서 읽는다.
   const author = gh(["api", `repos/${slug}/pulls/${pr}`, "--jq", ".author_association"]).trim();
   const required = requiredChecksFor(slug, view.baseRefName);
-  return { head_sha: view.headRefOid, base_ref: view.baseRefName, comments, checks, files: (view.files || []).map((f) => f.path), author_association: author || null, required_checks: required.names, required_checks_unsupported: required.unsupported };
+  return { head_sha: view.headRefOid, comments, checks, files: (view.files || []).map((f) => f.path), author_association: author || null, required_checks: required.names, required_checks_unsupported: required.unsupported };
 }
 
 function main() {
@@ -425,7 +383,7 @@ function main() {
       reviewStatus: process.env.REVIEW_STATUS_CONTEXT || DEFAULT_REVIEW_STATUS,
       bot: opt.bot || DEFAULT_BOT, ledger: readLedger(opt.pr), roundCap,
       changedSince: gitChangedSince(data.head_sha), prFiles: Array.isArray(data.files) ? data.files : null,
-      authorAssociation: data.author_association ?? null, locallyValidated: () => passesLocalGate(data.head_sha, data.base_ref),
+      authorAssociation: data.author_association ?? null,
     });
     process.stdout.write(JSON.stringify({ pr: Number(opt.pr), ...result }, null, 2) + "\n");
     return;
