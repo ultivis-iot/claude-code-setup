@@ -79,6 +79,37 @@
         }
       }
     },
+    "test_execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ran"
+      ],
+      "properties": {
+        "ran": {
+          "type": "boolean"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pre_existing_failures": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
     "overall": {
       "enum": [
         "PASS",

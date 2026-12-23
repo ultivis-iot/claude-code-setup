@@ -158,9 +158,9 @@ function classify(finding, { ledger, changedSince, partial, prFiles, authorAssoc
 
 // 이전 HEAD 보고서의 지적을 모두 처리해 다음 기계 리뷰를 기다리지 않아도 되는가. 이전 HEAD 리뷰가 늦게 끝나 더 새 라운드의
 // 보고서 뒤에 올라올 수 있으므로, 가장 높은 라운드의 첫 보고서부터 그 뒤의 보고서를 모두 본다. 고쳤다는 기록은 그 보고서
-// 뒤의 것만 인정하고, 고친 지적의 심각도가 medium·low 가 아니면(모르는 값 포함) 기다린다. 고친 지적이 하나도 없으면 새
+// 뒤에 현재 HEAD 에서 남긴 것만 인정하고(수정 커밋이 빠지거나 되돌려진 HEAD 는 다시 확인해 기록해야 한다), 고친 지적의 심각도가 medium·low 가 아니면(모르는 값 포함) 기다린다. 고친 지적이 하나도 없으면 새
 // HEAD 는 지적의 수정이 아니므로 기다린다. 처리했으면 가장 높은 라운드를, 아니면 null 을 돌려준다.
-function handledLocally(reports, options) {
+function handledLocally(reports, headSha, options) {
   const readable = reports.filter((r) => r.block);
   if (readable.some((r) => reportProblem(r.block))) return null;
   let fixed = 0;
@@ -171,7 +171,7 @@ function handledLocally(reports, options) {
       if (list === "needs_user") return false;
       if (list !== "to_fix") return true;
       fixed++;
-      return entry.reopened?.decision === "fixed" && Date.parse(entry.reopened.at) > Date.parse(created_at) && ["medium", "low"].includes(finding.severity);
+      return entry.reopened?.decision === "fixed" && entry.reopened.head_sha === headSha && Date.parse(entry.reopened.at) > Date.parse(created_at) && ["medium", "low"].includes(finding.severity);
     }));
   return handled && fixed ? lastRound : null;
 }
@@ -231,15 +231,17 @@ export function assess({ headSha, comments, checks = [], requiredChecks = null, 
   const files = prFiles ? new Set(prFiles) : null;
   // 요금제 때문에 필수 check 를 읽지 못한 저장소는 리뷰 브리지 status 말고 다른 check 가 하나도 없으면 CI 가 아직
   // 등록되지 않은 것일 수 있어 완료로 보지 않는다(리뷰 status 는 리뷰가 끝나면 생기므로 CI 등록의 증거가 아니다).
-  const otherChecks = checks.some((c) => c.name !== reviewStatus);
+  // 이름이 같은 check run 은 CI 작업이므로 리뷰 status 로 보지 않는다.
+  const isReview = (c) => c.name === reviewStatus && !c.check_run;
+  const otherChecks = checks.some((c) => !isReview(c));
   const checksDone = (pending) => pending.length === 0 && requiredChecks !== null && missingRequired.length === 0 && (otherChecks || requiredUnsupported !== true);
   if (!current) {
     const waiting = { ...base, state: "waiting", report: { comment_id: newest.comment_id, head_sha: newest.block?.head_sha ?? null } };
-    const round = handledLocally(reports, { ledger, changedSince, prFiles: files, authorAssociation });
+    const round = handledLocally(reports, headSha, { ledger, changedSince, prFiles: files, authorAssociation });
     if (round === null || !locallyValidated()) return waiting;
     // 이 HEAD 의 기계 리뷰는 기다리지 않으므로 그 status 는 뺀다. 필수 check 로 등록돼 있으면 missingRequired 가 기다린다.
     // push 직후에도 판정하므로 다른 check 가 하나도 없으면 CI 등록 전으로 본다(CI 가 없는 저장소는 기계 리뷰를 기다린다).
-    return { ...waiting, state: "clear", local_only: true, round, complete: otherChecks && checksDone(pendingChecks.filter((c) => c.name !== reviewStatus)) };
+    return { ...waiting, state: "clear", local_only: true, round, complete: otherChecks && checksDone(pendingChecks.filter((c) => !isReview(c))) };
   }
   const problem = reportProblem(current.block);
   if (problem) return { ...base, state: "malformed_report", report: { comment_id: current.comment_id, head_sha: current.block.head_sha ?? null, reason: problem } };
@@ -389,7 +391,7 @@ function loadFromGitHub(pr, repo) {
   const view = JSON.parse(gh(["pr", "view", String(pr), "--repo", slug, "--json", "headRefOid,baseRefName,statusCheckRollup,files"]));
   const comments = gh(["api", `repos/${slug}/issues/${pr}/comments`, "--paginate", "--jq", ".[] | {id, created_at, login: .user.login, body} | tojson"])
     .split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const checks = (view.statusCheckRollup || []).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion, state: c.state }));
+  const checks = (view.statusCheckRollup || []).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion, state: c.state, check_run: c.__typename === "CheckRun" }));
   // gh pr view 에는 작성자와 저장소의 관계가 없어 REST 응답에서 읽는다.
   const author = gh(["api", `repos/${slug}/pulls/${pr}`, "--jq", ".author_association"]).trim();
   const required = requiredChecksFor(slug, view.baseRefName);

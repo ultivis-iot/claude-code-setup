@@ -285,7 +285,7 @@ check('round cap stops fixing while findings remain; a clean report at the cap s
 // 2라운드 지적을 고친 HEAD 는 기계 리뷰를 다시 기다리지 않고 로컬 검증으로 완료한다. critical·high 를 고쳤으면 기다린다.
 check('fixes after round 2 complete on local validation unless a high finding was fixed', () => {
   const at = '2026-10-27T01:00:00Z', later = '2026-10-27T02:00:00Z', earlier = '2026-10-27T00:00:00Z';
-  const local = ({ round = 2, severity = 'medium', fields = {}, decision = { decision: 'fixed', at: later }, validated = true, report = {}, ...rest } = {}) => judge({
+  const local = ({ round = 2, severity = 'medium', fields = {}, decision = { decision: 'fixed', head_sha: HEAD, at: later }, validated = true, report = {}, ...rest } = {}) => judge({
     headSha: HEAD, comments: [bot(1, at, block({ head_sha: OLD, round, findings: [finding('f1', { severity, ...fields })], ...report }))],
     ledger: { decisions: decision ? { f1: decision } : {} }, locallyValidated: () => validated, checks: [{ name: 'ci', conclusion: 'SUCCESS' }], ...rest,
   });
@@ -295,18 +295,22 @@ check('fixes after round 2 complete on local validation unless a high finding wa
   assert.equal(done.complete, true);
   assert.equal(local({ round: 3 }).complete, true);
   // 틀림으로 기록한 high 는 막지 않는다.
-  const both = { report: { findings: [finding('f1'), finding('f2', { severity: 'high' })] }, ledger: { decisions: { f1: { decision: 'fixed', at: later }, f2: { decision: 'wrong', head_sha: OLD, at: later } } } };
+  const both = { report: { findings: [finding('f1'), finding('f2', { severity: 'high' })] }, ledger: { decisions: { f1: { decision: 'fixed', head_sha: HEAD, at: later }, f2: { decision: 'wrong', head_sha: OLD, at: later } } } };
   assert.equal(local(both).complete, true);
   // 이 HEAD 의 리뷰 status 는 기다리지 않지만 CI 와 필수 check 는 기다린다.
   const review = { name: 'ai-review', state: 'PENDING' };
   assert.equal(local({ checks: [review, { name: 'ci', conclusion: 'SUCCESS' }] }).complete, true);
   assert.equal(local({ checks: [review, { name: 'ci', state: 'PENDING' }] }).complete, false);
   assert.equal(local({ checks: [review], requiredChecks: ['ai-review'] }).complete, false);
+  // 이름이 같은 CI 작업(check run)은 리뷰 status 가 아니다.
+  const sameName = { name: 'ai-review', conclusion: 'FAILURE', check_run: true };
+  assert.equal(local({ checks: [sameName, { name: 'ci', conclusion: 'SUCCESS' }] }).complete, false);
   // push 직후 CI 가 아직 등록되지 않았으면 완료가 아니다.
   for (const checks of [[], [review]]) assert.equal(local({ checks }).complete, false);
   for (const [name, options] of Object.entries({
     'round 1': { round: 1 }, 'high fixed': { severity: 'high' }, 'critical fixed': { severity: 'critical' }, 'unknown severity': { severity: 'urgent' },
-    'not recorded': { decision: null }, 'recorded before the report': { decision: { decision: 'fixed', at: earlier } }, 'no time': { decision: { decision: 'fixed' } },
+    'not recorded': { decision: null }, 'recorded before the report': { decision: { decision: 'fixed', head_sha: HEAD, at: earlier } }, 'no time': { decision: { decision: 'fixed', head_sha: HEAD } },
+    'fixed on another head': { decision: { decision: 'fixed', head_sha: 'c'.repeat(40), at: later } },
     'needs a person': { fields: { verification: 'unverified' } }, 'partial report': { report: { completeness: 'partial' } }, 'not validated': { validated: false },
     'no finding to fix': { report: { findings: [] } }, 'nothing fixed': { decision: { decision: 'wrong', head_sha: OLD, at: later } },
   })) {

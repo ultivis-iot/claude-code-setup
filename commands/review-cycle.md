@@ -78,9 +78,9 @@ node ~/.claude/scripts/review-cycle-ralph-loop.mjs $ARGUMENTS
    - 오탐
 4. PR 코멘트로 이번 라운드의 반영/미반영 계획을 남긴다. 기계 리뷰 지적은 `id` 를 함께 적는다. 코드에서 실제 결함으로 확인한 critical·high 지적(`pre_existing` 제외)은 `로컬 검증이 놓친 high: <id>` 줄로 따로 적는다. 연속 10개 PR 에서 이 줄이 없으면 기계 리뷰를 빼는 것을 사용자에게 제안한다
 5. 반영 항목만 수정한다. 기존 코드의 변경·삭제·재사용으로 고치고, 새 파일·export·옵션이 필요하면 이유를 코멘트에 적는다
-6. 프로젝트에 맞는 검증 명령을 실행하고 commit 한 뒤, `~/.claude/docs/references/validation-contract.md` 로 현재 HEAD 를 검증해 `ready` 를 통과시킨다
+6. 프로젝트에 맞는 검증 명령을 실행하고 commit 한 뒤, `~/.claude/docs/references/validation-contract.md` 로 현재 HEAD 를 검증해 `ready` 를 통과시킨다. target 은 PR 의 대상 브랜치(`gh pr view <N> --json baseRefName`)다
 7. 라운드의 수정을 모아 한 번만 push 한다(push 마다 기계 리뷰가 실행된다)
-8. 기계 리뷰 지적마다 처리 결과를 기록한다. 이 기록으로 같은 지적을 다시 고치지 않고, 오탐률을 센다.
+8. push 한 뒤 그 HEAD 에서 기계 리뷰 지적마다 처리 결과를 기록한다. 그 뒤 HEAD 가 바뀌면 수정이 남아 있는지 확인하고 `fixed` 를 다시 기록해야 로컬 완료가 된다. 이 기록으로 같은 지적을 다시 고치지 않고, 오탐률을 센다.
 
    ```bash
    node ~/.claude/scripts/review-findings.mjs record --pr <N> --id <id> --decision fixed --reason "<무엇을 고쳤는지>" --commit <sha>
@@ -110,7 +110,7 @@ node ~/.claude/scripts/review-cycle-ralph-loop.mjs $ARGUMENTS
 
 빌드 명령을 찾지 못하면 경고 후 중단하고 사용자에게 확인을 요청한다.
 
-push 실패 시 한 번은 rebase 후 재시도하고, 다시 실패하면 중단한다.
+push 실패 시 한 번은 rebase 하고 새 HEAD 를 다시 검증해 `ready` 를 통과시킨 뒤 재시도하고, 다시 실패하면 중단한다.
 
 ## 라운드 종료
 
@@ -118,7 +118,7 @@ push 실패 시 한 번은 rebase 후 재시도하고, 다시 실패하면 중�
 - 완료는 머지가 아니다. 완료 뒤 머지하지 않고, 머지 요청을 받으면 `~/.claude/docs/references/merge-readiness.md` 에 따라 최종 HEAD 기준 변경 브리프와 이해 확인 질문을 거친다
 - 다른 AI 리뷰도 신규 actionable 항목이 없어야 한다. 반복 지적/설명 완료 항목만 남은 경우는 완료로 본다
 - 수정, 코멘트, commit, push를 수행한 라운드는 완료로 보지 않는다. 다음 라운드의 `status` 로 판단한다
-- **2라운드 이후의 완료**: 2라운드 이상의 complete 보고서에 남은 지적을 모두 처리해 `record` 로 기록했고, 고친 지적이 1건 이상이며 모두 medium·low 이고, PR 대상 브랜치를 base 로 한 현재 HEAD 의 로컬 검증이 `ready` 를 통과하면 새 기계 리뷰를 기다리지 않는다(`state: clear`, `local_only: true`. CI 와 필수 check 는 그대로 기다리고, 리뷰 status 말고 다른 check 가 하나도 없으면 완료가 아니다). 고친 지적 없이 추가한 커밋과 critical·high 의 수정은 기계 리뷰를 한 번 더 기다린다. 현재 HEAD 의 보고서가 이미 올라왔으면 그 보고서로 판단한다
+- **2라운드 이후의 완료**: 2라운드 이상의 complete 보고서에 남은 지적을 모두 처리해 현재 HEAD 에서 `record` 로 기록했고, 고친 지적이 1건 이상이며 모두 medium·low 이고, PR 대상 브랜치를 base 로 한 현재 HEAD 의 로컬 검증이 `ready` 를 통과하면 새 기계 리뷰를 기다리지 않는다(`state: clear`, `local_only: true`. CI 와 필수 check 는 그대로 기다리고, 리뷰 status 말고 다른 check 가 하나도 없으면 완료가 아니다). 고친 지적 없이 추가한 커밋과 critical·high 의 수정은 기계 리뷰를 한 번 더 기다린다. 현재 HEAD 의 보고서가 이미 올라왔으면 그 보고서로 판단한다
 - **라운드 상한**: `state` 가 `round_cap`(기계 리뷰 3번째 라운드 이상인데 지적이 남음)이면 더 고치지 않는다. 그 라운드에 지적이 하나도 없으면 `clear` 로 나오고, `complete` 가 `true`(보고서 complete, checks 통과)면 완료로 본다. 남은 지적, 현재 HEAD, 리뷰 라운드를 정리해 사용자에게 "접근 재검토 필요"로 보고하고 루프를 멈춘다. 수정-리뷰를 계속 반복하면 리뷰어가 이전부터 있던 코드의 문제를 하나씩 더 찾아낼 뿐 수렴하지 않는다
 - `needs_user`·`legacy`·`malformed_report`·라운드 상한으로 멈출 때는 완료 신호를 내지 않고 아래 명령으로 Ralph Loop 를 멈춘다
 

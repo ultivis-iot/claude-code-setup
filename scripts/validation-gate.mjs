@@ -80,9 +80,23 @@ function check(data) {
   }
 }
 
-function docsChanged(repo, { base_sha, head_sha }) {
+const DOCS = ['*.md', '*.mdx', '*.rst', '*.adoc'];
+function changed(repo, { base_sha, head_sha }, ...paths) {
   // --no-renames: a document renamed to another extension still counts as a changed document.
-  return git(repo, 'diff', '--name-only', '--no-renames', `${base_sha}...${head_sha}`, '--', ':(top,icase)*.md', ':(top,icase)*.mdx', ':(top,icase)*.rst', ':(top,icase)*.adoc') !== '';
+  return git(repo, 'diff', '--name-only', '--no-renames', `${base_sha}...${head_sha}`, '--', ...paths) !== '';
+}
+const docsChanged = (repo, snapshot) => changed(repo, snapshot, ...DOCS.map(glob => `:(top,icase)${glob}`));
+const codeChanged = (repo, snapshot) => changed(repo, snapshot, ':(top)', ...DOCS.map(glob => `:(top,icase,exclude)${glob}`));
+
+// A PASS/WARN from the test review needs an actual run. Only a change to documents alone may go without one.
+function testsRan(data, repo) {
+  const run = data.test_execution;
+  if (!run?.ran) {
+    if (codeChanged(repo, data.snapshot)) fail('test-validator has no test run (test_execution): run the tests and record the command and exit code.');
+    return;
+  }
+  if (!run.command?.trim() || !Number.isInteger(run.exit_code)) fail('test-validator is missing the test command or exit code (test_execution); do not hide the exit code behind a pipe.');
+  if (run.exit_code !== 0 && !run.pre_existing_failures?.length) fail(`Tests exited with ${run.exit_code} and no pre-existing failures are recorded.`);
 }
 
 function ready(data, repo, base) {
@@ -93,6 +107,7 @@ function ready(data, repo, base) {
   for (const name of [...required, ...(data.snapshot.cli_required ? ['cli-validator'] : [])]) {
     if (!['PASS', 'WARN'].includes(data.results[name])) fail(`Required validation did not execute: ${name}`);
   }
+  testsRan(data, repo);
   if (data.results['doc-validator'] === 'SKIP' && docsChanged(repo, data.snapshot)) fail('Required validation did not execute: doc-validator (documents changed)');
 }
 
@@ -174,7 +189,9 @@ export function main(args) {
       results[name] = result.status;
       evidence[name] = result.evidence;
     }
-    const data = { schema_version: 2, timestamp: new Date().toISOString(), snapshot, review_policy, results, evidence, overall: aggregate(results, []), warnings: [], errors: [] };
+    const run = input['test-validator']?.test_execution;
+    const test_execution = run && { ran: run.ran, command: run.command ?? null, exit_code: run.exit_code ?? null, pre_existing_failures: (run.pre_existing_failures ?? []).map(x => typeof x === 'string' ? x : JSON.stringify(x)) };
+    const data = { schema_version: 2, timestamp: new Date().toISOString(), snapshot, review_policy, results, evidence, ...(test_execution && { test_execution }), overall: aggregate(results, []), warnings: [], errors: [] };
     check(data);
     save(options.out, data);
   } else if (mode === 'policy') {

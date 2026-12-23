@@ -33,6 +33,7 @@ function fixture() {
   mkdirSync(path.join(repo, 'tmp'));
   writeFileSync(path.join(repo, 'tmp/current-plan.md'), '# Approved fixture plan\n');
   const results = Object.fromEntries(['intent-validator', 'doc-validator', 'security-validator', 'test-validator'].map(name => [name, { status: 'PASS', evidence: ['Fixture review/test log'] }]));
+  results['test-validator'].test_execution = { ran: true, command: 'npm test', exit_code: 0, pre_existing_failures: [] };
   const invoke = (...args) => run(process.execPath, [gate, ...args, '--repo', repo], repo);
   const snapshot = () => ok(invoke('snapshot', '--base', 'main', '--out', 'tmp/snapshot.json'));
   const record = () => {
@@ -81,6 +82,29 @@ try {
   conditional.results['doc-validator'].status = 'PASS';
   ok(conditional.record());
   ok(conditional.ready());
+  // A test PASS/WARN needs a recorded run; only a documents-only change may go without one.
+  const untested = fixture();
+  const execution = value => { untested.results['test-validator'].test_execution = value; ok(untested.record()); return untested.ready(); };
+  mkdirSync(path.join(untested.repo, 'docs'));
+  writeFileSync(path.join(untested.repo, 'docs/Guide.MD'), '# Guide\n');
+  git(untested.repo, 'add', '.');
+  git(untested.repo, 'commit', '-qm', 'test: document only');
+  untested.snapshot();
+  ok(execution({ ran: false }));
+  ok(execution(undefined));
+  writeFileSync(path.join(untested.repo, 'code.txt'), 'changed\n');
+  git(untested.repo, 'commit', '-qam', 'test: code');
+  untested.snapshot();
+  for (const status of ['PASS', 'WARN']) {
+    untested.results['test-validator'].status = status;
+    rejected(execution(undefined), /no test run/);
+    rejected(execution({ ran: false, command: null, exit_code: null }), /no test run/);
+    rejected(execution({ ran: true, command: 'npm test | tail', exit_code: null }), /command or exit code/);
+    rejected(execution({ ran: true, command: ' ', exit_code: 0 }), /command or exit code/);
+    rejected(execution({ ran: true, command: 'npm test', exit_code: 1 }), /exited with 1/);
+    ok(execution({ ran: true, command: 'npm test', exit_code: 1, pre_existing_failures: [{ test: 'old', base: 'fails too' }] }));
+    ok(execution({ ran: true, command: 'npm test', exit_code: 0 }));
+  }
   // Renaming a document to another extension still needs the documentation review.
   const renamed = fixture();
   git(renamed.repo, 'switch', '-q', 'main');
