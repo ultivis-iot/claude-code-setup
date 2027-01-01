@@ -65,11 +65,11 @@ export function groupStories(tasks) {
     done: list.every((t) => t.lifecycle === '종료'),
   }));
 }
-export function initState() { return { open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, pages: [], scroll: 0, confirm: null, notice: null }; }
+export function initState({ openStories = false } = {}) { return { openStories, open: new Set(), seen: new Set(), cursor: 0, top: 0, onlyAttention: false, view: null, pages: [], scroll: 0, confirm: null, notice: null }; }
 function syncState(state, stories) {
   for (const story of stories) {
     const sid = 'g:' + story.name;
-    if (!state.seen.has(sid)) { state.seen.add(sid); if (!story.done) state.open.add(sid); }
+    if (!state.seen.has(sid)) { state.seen.add(sid); if (!story.done || state.openStories) state.open.add(sid); }
     for (const t of story.tasks) if (!state.seen.has(t.key)) { state.seen.add(t.key); if (t.lifecycle !== '종료') state.open.add('t:' + t.key); }
   }
 }
@@ -518,10 +518,12 @@ function renderScreen(tasks, state, { width = 80, height = 24, color = true, now
 // store·pullRequest·now 는 테스트용 교체 지점이다.
 const TUI_PR_CONCURRENCY = 2;
 export async function runTui({ once = false, stdin = process.stdin, stdout = process.stdout, store = ps.storeRoot(), pullRequest = ghPullRequest, now = () => new Date(), remove = (keys, options) => ps.removeTasks(store, keys, options) } = {}) {
-  const state = initState();
+  // 한 번만 출력하면 펼칠 수 없으므로 끝난 Story 도 펼쳐 Task 이름을 보인다
+  const oneShot = once || !stdin.isTTY || !stdout.isTTY;
+  const state = initState({ openStories: oneShot });
   const tasksNow = () => ps.listTasks(store, { now: now() });
   const frame = (tasks = tasksNow()) => render(tasks, state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
-  if (once || !stdin.isTTY || !stdout.isTTY) {
+  if (oneShot) {
     await refreshPullRequests(ps.prTargets(store, { now: now() }), { store, pullRequest, now: now() });
     stdout.write(frame().join('\n') + '\n');
     return;

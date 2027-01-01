@@ -541,6 +541,21 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(bare.status, 0, bare.stderr);
   assert.match(bare.stdout, /^Plan 현황 /);
   assert.match(spawnSync(process.execPath, [cli, 'help'], { encoding: 'utf8' }).stdout, /보기 \(사람용\)[\s\S]*기록 \(에이전트용/);
+  // 한 화면 출력은 끝난 Story 도 펼쳐 Task 이름을 보인다(tui --once 와 인자 없는 파이프)
+  {
+    const doneStore = path.join(temporary, 'once-done-store');
+    for (const [key, story] of [['repo/done-one', '가'], ['repo/done-two', '나']]) {
+      const dir = path.join(doneStore, key);
+      ps.initPlan(dir, { intent: 'i', story, steps: [{ id: 'k', title: 'K' }] });
+      ps.transition(dir, { stepId: 'k', to: 'IN_PROGRESS' });
+      ps.transition(dir, { stepId: 'k', to: 'DONE' });
+    }
+    for (const args of [['tui', '--once'], []]) {
+      const run = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: doneStore, NO_COLOR: '1' } });
+      assert.equal(run.status, 0, run.stderr);
+      for (const name of [/▾ 가/, /▾ 나/, /▸ done-one/, /▸ done-two/]) assert.match(run.stdout, name);
+    }
+  }
   // 빈 저장소
   const empty = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: path.join(temporary, 'nowhere') } });
   assert.match(empty.stdout, /등록된 Plan 이 없습니다/);
