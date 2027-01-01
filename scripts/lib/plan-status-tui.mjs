@@ -485,7 +485,9 @@ function renderScreen(tasks, state, { width = 80, height = 24, color = true, now
   state.color = color;
   const rows = buildRows(tasks, state);
   state.cursor = Math.min(state.cursor, Math.max(0, rows.length - 1));
-  const bodyHeight = Math.max(3, height - 5 - PANEL_LINES);
+  // 머리·구분선·키 안내 5줄을 뺀 높이에서 본문 3줄을 먼저 두고, 남는 만큼만 하단 패널에 쓴다
+  const panelLines = Math.max(0, Math.min(PANEL_LINES, height - 8));
+  const bodyHeight = Math.max(1, height - 5 - panelLines);
   if (state.cursor < state.top) state.top = state.cursor;
   if (state.cursor >= state.top + bodyHeight) state.top = state.cursor - bodyHeight + 1;
   const stories = groupStories(tasks);
@@ -504,7 +506,7 @@ function renderScreen(tasks, state, { width = 80, height = 24, color = true, now
   }
   out.push(line([['─'.repeat(width), 'dim']], width, opts));
   const info = panel(rows[state.cursor], width, now, color);
-  for (let i = 0; i < PANEL_LINES; i++) out.push(line(info[i] ? [[' ', ''], ...info[i]] : [], width, opts));
+  for (let i = 0; i < panelLines; i++) out.push(line(info[i] ? [[' ', ''], ...info[i]] : [], width, opts));
   out.push(line([['↑↓ 이동  Enter Story/Task 플랜·Step 상세  →/← 펼침·접기  Space 펼침 토글  a 주의만  r 새로고침  d 기록 삭제  q 종료', 'dim']], width, opts));
   return out;
 }

@@ -411,6 +411,15 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   }
   // 80열에서도 주의 / 사유 열이 남는다
   assert.match(tui.render(tasks, tui.initState(), { ...opts, width: 80 }).join('\n'), /판단: /);
+  // 낮은 터미널: 화면 높이를 넘지 않고 선택 행과 키 안내가 남는다
+  for (const height of [6, 10, 12, 13, 14]) {
+    const low = tui.initState();
+    tui.handleKey(low, 'G', tui.buildRows(tasks, low), tasks);
+    const out = tui.render(tasks, low, { ...opts, height });
+    assert.equal(out.length, height, '높이 ' + height);
+    assert.match(out.join('\n'), /\n›/, '선택 행 ' + height);
+    assert.match(out.at(-1), /↑↓ 이동/);
+  }
   // 색이 없어도 선택 행은 › 로 보인다
   assert.match(tui.render(tasks, tui.initState(), opts).join('\n'), /\n›/);
 
