@@ -10,7 +10,7 @@ import { importWorktrees } from './lib/plan-status-import.mjs';
 const HELP = `wbs [명령] [옵션]   (셸 함수 wbs·plan-status, 에이전트는 node <설치 루트>/scripts/plan-status.mjs)
 
 보기 (사람용)
-  (명령 없음)                              TUI. 간트(시간축) 화면, t 로 표 화면 (터미널이 아니면 한 화면 출력)
+  (명령 없음)                              TUI. 표 화면 (터미널이 아니면 한 화면 출력)
   list [--json]                            모든 Task 한 줄 요약
   show [--json]                            현재 worktree Task 의 트리·주의 필요 항목
   tui [--once]                             명령 없음과 같음 (--once: 한 화면만 출력)
