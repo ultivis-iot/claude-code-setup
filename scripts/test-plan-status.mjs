@@ -302,7 +302,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   raises(() => ps.noteStep(a, { stepId: 'nope', note: 'x' }), /없는 Step/);
   const tasks = ps.listTasks(store, { now: at(2) });
   assert.equal(tasks.find((x) => x.key === 'repo/wt-a').story, '인증 개편');
-  const state = tui.initState({ mode: 'table' });
+  const state = tui.initState();
   const opts = { width: 150, height: 30, color: false, now: at(2) };
   let lines = tui.render(tasks, state, opts);
   assert.equal(lines.length, 30);
@@ -377,10 +377,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.deepEqual(tui.parseKeys('\x1b[A\x1b[Bj q\x1b'), ['up', 'down', 'j', 'space', 'q', 'esc']);
   assert.equal(tui.fit('a\x1b[2Jb', 6), 'a [2Jb');
   // 색상 코드는 color 옵션일 때만 들어간다
-  assert.match(tui.render(tasks, tui.initState({ mode: 'table' }), { ...opts, color: true }).join('\n'), /\x1b\[31m/);
-  assert.doesNotMatch(tui.render(tasks, tui.initState({ mode: 'table' }), opts).join('\n'), /\x1b/);
+  assert.match(tui.render(tasks, tui.initState(), { ...opts, color: true }).join('\n'), /\x1b\[31m/);
+  assert.doesNotMatch(tui.render(tasks, tui.initState(), opts).join('\n'), /\x1b/);
   // 선택 행은 반전 대신 배경색으로 강조한다(반전하면 █ 막대가 배경색으로 칠해진다)
-  const colored = tui.render(tasks, tui.initState({ mode: 'table' }), { ...opts, color: true }).join('\n');
+  const colored = tui.render(tasks, tui.initState(), { ...opts, color: true }).join('\n');
   assert.match(colored, /\x1b\[48;5;238m/);
   assert.doesNotMatch(colored, /\x1b\[7m/);
   // detail·verify 변경은 문구 변경이라 승인이 필요하다. story 는 자유롭게 바꾼다
@@ -405,65 +405,14 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.ok(!existsSync(path.join(nd, 'status', 'qa.json')));
   // 좁은 화면에서도 막대 열은 16칸 이상이고, 100열이면 Step 3개 Task 의 막대가 Step 마다 2칸 이상이다
   for (const w of [80, 90, 100, 101, 102, 120]) {
-    const row = tui.render(tasks, tui.initState({ mode: 'table' }), { ...opts, width: w }).find((l) => l.includes('wt-a  #7'));
+    const row = tui.render(tasks, tui.initState(), { ...opts, width: w }).find((l) => l.includes('wt-a  #7'));
     assert.ok(/■■ ·+ ·+/.test(row), w + '열 막대: ' + row);
     assert.equal(tui.cellWidth(row), w);
   }
   // 80열에서도 주의 / 사유 열이 남는다
-  assert.match(tui.render(tasks, tui.initState({ mode: 'table' }), { ...opts, width: 80 }).join('\n'), /판단: /);
-  // 간트(기본 화면): 시간축 막대, Story·Task 는 묶음 첫 줄에만, 지금 표시, 눈금 변경, 표 전환
-  {
-    const g = tui.initState();
-    assert.equal(g.mode, 'gantt');
-    const gl = tui.render(tasks, g, { ...opts, width: 130 });
-    assert.equal(gl.length, 30);
-    for (const l of gl) assert.equal(tui.cellWidth(l), 130, '간트 줄 폭: ' + l);
-    const gt = gl.join('\n');
-    assert.match(gt, /^WBS {3}Story 1 · Task 2 · 주의 1 {4}눈금 \d+(분|시간|일)\/칸/);
-    assert.match(gt, /▼/);
-    assert.match(gt, /인증 개편 +wt-a {2}#7 +s1 한글 제목이 긴 분 +backend +│[ │]*▓+■+/, 'Story·Task·Step·담당 + 진행(▓)→막힘(■) 막대');
-    assert.match(gt, /\n {2,}s2 구현 +backend +│[ │]*│/, '시작 전 Step 은 막대가 없고 Story·Task 칸은 비운다');
-    assert.match(gt, / █ 완료 {2}▓ 진행 중 {2}■ 막힘 {2}│ 지금/);
-    assert.doesNotMatch(gt, /예상|예정|·{3}/, '예상 시간은 그리지 않는다');
-    const before = g.scale ?? g.autoScale;
-    let gr = tui.buildRows(tasks, g);
-    tui.handleKey(g, '-', gr);
-    assert.equal(g.scale, Math.min(tui.SCALES.length - 1, before + 1));
-    tui.handleKey(g, 'right', gr);
-    assert.equal(g.shift, 8);
-    tui.handleKey(g, '0', gr);
-    assert.equal(g.scale, null);
-    assert.equal(g.shift, 0);
-    // 커서: 색이 없으면 › 로 표시, Enter 로 상세
-    assert.match(tui.render(tasks, g, { ...opts, width: 130 }).join('\n'), /\n›/);
-    gr = tui.buildRows(tasks, g);
-    tui.handleKey(g, 'enter', gr);
-    assert.match(tui.render(tasks, g, opts).join('\n'), /Esc 목록으로/);
-    tui.handleKey(g, 'esc', gr);
-    tui.handleKey(g, 't', gr);
-    assert.equal(g.mode, 'table');
-    assert.match(tui.render(tasks, g, opts).join('\n'), /단계 진행/);
-    // 일정 계산: 기록된 시각만 그린다. 시작 전 Step 은 막대가 없다
-    const now = at(10).getTime();
-    const plan = tui.schedule([
-      { id: 'a', state: 'DONE', started_at: at(0).toISOString(), finished_at: at(5).toISOString(), depends_on: [] },
-      { id: 'b', state: 'IN_PROGRESS', started_at: at(5).toISOString(), depends_on: ['a'] },
-      { id: 'c', state: 'PENDING', depends_on: ['b'] },
-    ], now);
-    assert.deepEqual(plan.get('a').segs, [[at(0).getTime(), at(5).getTime(), 'done']]);
-    assert.deepEqual(plan.get('b').segs, [[at(5).getTime(), now, 'run']]);
-    assert.deepEqual(plan.get('c').segs, []);
-    // 막힘·실패는 막힌(실패한) 시각부터 지금까지 막힘 색. 시작 전에 막힌 Step 도 예정이 아니라 막힘으로 그린다
-    const stopPlan = tui.schedule([
-      { id: 'p', state: 'BLOCKED', started_at: null, blocker: { since: at(4).toISOString() }, depends_on: [] },
-      { id: 'f', state: 'FAILED', started_at: at(0).toISOString(), failed_at: at(3).toISOString(), depends_on: [] },
-    ], at(10).getTime());
-    assert.deepEqual(stopPlan.get('p').segs, [[at(4).getTime(), at(10).getTime(), 'stop']]);
-    assert.deepEqual(stopPlan.get('f').segs, [[at(0).getTime(), at(3).getTime(), 'run'], [at(3).getTime(), at(10).getTime(), 'stop']]);
-    // 색이 없어도 표 화면의 선택 행은 › 로 보인다
-    const tbl = tui.initState({ mode: 'table' });
-    assert.match(tui.render(tasks, tbl, opts).join('\n'), /\n›/);
-  }
+  assert.match(tui.render(tasks, tui.initState(), { ...opts, width: 80 }).join('\n'), /판단: /);
+  // 색이 없어도 선택 행은 › 로 보인다
+  assert.match(tui.render(tasks, tui.initState(), opts).join('\n'), /\n›/);
 
   // Story 플랜·Task 플랜 화면
   {
@@ -482,7 +431,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     const txt = (s, o = po) => R(s, o).map((l) => l.trimEnd()).join('\n');
     const press = (s, ...keys) => { for (const k of keys) tui.handleKey(s, k, tui.buildRows(pt, s), pt); };
     // 표: Story 행 Enter → Story 플랜
-    const s = tui.initState({ mode: 'table' });
+    const s = tui.initState();
     assert.equal(tui.buildRows(pt, s)[0].kind, 'story');
     press(s, 'enter');
     let t = txt(s);
@@ -527,7 +476,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     assert.equal(s.pages.length, 0);
     assert.match(txt(s), /단계 진행/);
     // 표: Task 행 Enter → 바로 Task 플랜, Esc → 표. Space 는 펼침 토글, →/← 는 펼치기·접기
-    const s2 = tui.initState({ mode: 'table' });
+    const s2 = tui.initState();
     let rows2 = tui.buildRows(pt, s2);
     s2.cursor = rows2.findIndex((r) => r.kind === 'task' && r.task.key === 'repo/wt-p2');
     press(s2, 'enter');
@@ -547,34 +496,9 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     assert.deepEqual(s2.view, { key: 'repo/wt-p1', step: 'a1' });
     assert.equal(s2.pages.length, 0);
     press(s2, 'esc');
-    // 간트: p → Task 플랜, s → Story 플랜, Esc → 간트, Enter → Step 상세
-    const g2 = tui.initState();
-    let gr2 = tui.buildRows(pt, g2);
-    g2.cursor = gr2.findIndex((r) => r.step.id === 'a2');
-    press(g2, 'p');
-    assert.match(txt(g2), /^Plan 현황 › 인증 개편 › wt-p1/);
-    press(g2, 'esc');
-    assert.equal(g2.mode, 'gantt'); assert.equal(g2.cursor, gr2.findIndex((r) => r.step.id === 'a2'));
-    press(g2, 's');
-    assert.match(txt(g2), /^Plan 현황 › 인증 개편 /);
-    assert.match(txt(g2), /wt-p2/);
-    press(g2, 'esc');
-    press(g2, 'enter');
-    assert.deepEqual(g2.view, { key: 'repo/wt-p1', step: 'a2' });
-    press(g2, 'esc');
-    assert.match(txt(g2, { ...po, width: 130 }), /p Task 플랜 {2}s Story 플랜/);
-    // 간트에서 Story 없는 Task 는 s 무시, p 는 동작
-    const store3 = path.join(temporary, 'tui-plan-store3');
-    ps.initPlan(path.join(store3, 'repo/wt-n'), { intent: '무소속', steps: [{ id: 'n1', title: '단계', agent: 'main' }] }, at(0));
-    const nt = ps.listTasks(store3, { now: at(2) });
-    const g3 = tui.initState();
-    tui.handleKey(g3, 's', tui.buildRows(nt, g3), nt);
-    assert.equal(g3.pages.length, 0, 'Story 없음이면 s 무시');
-    tui.handleKey(g3, 'p', tui.buildRows(nt, g3), nt);
-    assert.match(tui.render(nt, g3, po).join('\n'), /Plan 현황 › \(Story 없음\) › wt-n/);
     // 긴 Task 플랜: PgDn 으로 스크롤하고 줄이 화면 높이를 지킨다
     const small = { ...po, height: 12 };
-    const s4 = tui.initState({ mode: 'table' });
+    const s4 = tui.initState();
     s4.cursor = tui.buildRows(pt, s4).findIndex((r) => r.kind === 'task' && r.task.key === 'repo/wt-p1');
     press(s4, 'enter');
     assert.equal(R(s4, small).length, 12);
@@ -599,14 +523,14 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const once = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, NO_COLOR: '1' } });
   assert.equal(once.status, 0, once.stderr);
   assert.match(once.stdout, /인증 개편/);
-  // 인자 없이 실행하면 TUI(파이프에서는 간트 한 화면), help 는 도움말
+  // 인자 없이 실행하면 TUI(파이프에서는 표 한 화면), help 는 도움말
   const bare = spawnSync(process.execPath, [cli], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, NO_COLOR: '1' } });
   // 파이프로 내보내면 NO_COLOR 가 없어도 색 코드를 넣지 않는다
   const piped = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: store, NO_COLOR: '' } });
   assert.equal(piped.status, 0);
   assert.doesNotMatch(piped.stdout, /\x1b\[/, '파이프 출력에 SGR 없음');
   assert.equal(bare.status, 0, bare.stderr);
-  assert.match(bare.stdout, /^WBS /);
+  assert.match(bare.stdout, /^Plan 현황 /);
   assert.match(spawnSync(process.execPath, [cli, 'help'], { encoding: 'utf8' }).stdout, /보기 \(사람용\)[\s\S]*기록 \(에이전트용/);
   // 빈 저장소
   const empty = spawnSync(process.execPath, [cli, 'tui', '--once'], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: path.join(temporary, 'nowhere') } });
@@ -843,7 +767,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const select = (s, pick) => { s.cursor = rowsOf(s).findIndex(pick); assert.ok(s.cursor >= 0); };
   const last = (s) => tui.render(tasks, s, opts).at(-1).trim();
   // 표: Task 행
-  let s = tui.initState({ mode: 'table' });
+  let s = tui.initState();
   select(s, (r) => r.kind === 'task' && r.task.key === 'r/fin');
   assert.deepEqual(press(s, 'd')[0], { quit: false });
   assert.equal(last(s), 'r/fin 기록을 지울까요? (y/N)');
@@ -852,7 +776,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   press(s, 'd'); assert.deepEqual(press(s, 'y')[0], { quit: false, remove: { keys: ['r/fin'], forceKeys: [] } });
   assert.equal(tui.handleKey(tui.initState(), '\x03', [], []).quit, true);
   // 표: Story 행(진행 중 Task 포함 → 두 번 확인, 두 번째 y 에서 force)
-  s = tui.initState({ mode: 'table' });
+  s = tui.initState();
   select(s, (r) => r.kind === 'story' && r.story.name === '묶음');
   press(s, 'd');
   assert.equal(last(s), 'Story 묶음의 Task 2개 기록을 지울까요? (y/N)');
@@ -862,7 +786,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   r = press(s, 'y')[0];
   assert.deepEqual(r.remove, { keys: ['r/fin', 'r/run'], forceKeys: ['r/run'] });
   // 대상은 마지막으로 그린 화면의 선택 행으로 정한다: 그린 뒤 순서가 바뀌어도 다른 행을 지우지 않고, 행이 사라졌으면 확인을 띄우지 않는다
-  s = tui.initState({ mode: 'table' });
+  s = tui.initState();
   select(s, (x) => x.kind === 'task' && x.task.key === 'r/fin'); tui.render(tasks, s, opts);
   tui.handleKey(s, 'd', rowsOf(s).reverse(), tasks);
   assert.equal(s.confirm?.name, 'r/fin');
@@ -871,7 +795,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   assert.equal(s.confirm, null);
   press(s, 'd', 'y', 'x'); assert.equal(s.confirm, null, '두 번째 확인에서 y 가 아니면 취소');
   // Story 행: 그린 뒤 하위 Task 구성이 바뀌었으면 확인을 띄우지 않는다
-  s = tui.initState({ mode: 'table' });
+  s = tui.initState();
   select(s, (x) => x.kind === 'story' && x.story.name === '묶음'); tui.render(tasks, s, opts);
   tui.handleKey(s, 'd', tui.buildRows(tasks.filter((x) => x.key !== 'r/run'), s), tasks);
   assert.equal(s.confirm, null);
@@ -890,7 +814,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   }
   // 좁은 터미널: 질문과 (y/N) 이 들어가지 않으면 확인을 띄우지 않고 알린다(진행 중인 Task 가 있으면 두 번째 확인 문구도 들어가야 한다)
   for (const [width, key, expectConfirm] of [[20, 'r/fin', false], [32, 'r/fin', true], [32, 'r/run', false], [80, 'r/run', true]]) {
-    const ns = tui.initState({ mode: 'table' });
+    const ns = tui.initState();
     select(ns, (x) => x.kind === 'task' && x.task.key === key);
     const narrow = { ...opts, width };
     tui.render(tasks, ns, narrow);
@@ -904,7 +828,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   }
   // 확인이 떠 있는 동안 터미널이 좁아져 질문이 잘리면 y 는 승인이 아니라 취소다(첫 확인·두 번째 확인 모두)
   for (const [key, presses] of [['r/fin', 1], ['r/run', 1], ['r/run', 2]]) {
-    const ns = tui.initState({ mode: 'table' });
+    const ns = tui.initState();
     select(ns, (x) => x.kind === 'task' && x.task.key === key);
     tui.render(tasks, ns, { ...opts, width: 80 });
     tui.handleKey(ns, 'd', rowsOf(ns), tasks);
@@ -923,7 +847,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     ps.initPlan(path.join(longStore, longKey), { intent: 'x', story: '묶음' + '긴'.repeat(60), steps: [{ id: 'a', title: 'A' }] }, at(0));
     const longTasks = ps.listTasks(longStore, { now: at(2) });
     for (const kind of ['task', 'story']) {
-      const ls = tui.initState({ mode: 'table' });
+      const ls = tui.initState();
       const rowsL = () => tui.buildRows(longTasks, ls);
       ls.cursor = rowsL().findIndex((x) => x.kind === kind);
       tui.render(longTasks, ls, { width: 80, height: 30, color: false, now: at(2) });
@@ -933,13 +857,10 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
       assert.match(lastLine, /…/);
     }
   }
-  // Step 행은 무시, 간트에서는 선택 행의 Task
-  s = tui.initState({ mode: 'table' });
+  // Step 행은 무시
+  s = tui.initState();
   s.open.add('g:묶음'); s.open.add('t:r/fin'); s.seen.add('g:묶음'); s.seen.add('r/fin');
   select(s, (r) => r.kind === 'step'); press(s, 'd'); assert.equal(s.confirm, null);
-  s = tui.initState({ mode: 'gantt' });
-  select(s, (r) => r.task.key === 'r/solo'); press(s, 'd');
-  assert.equal(last(s), 'r/solo 기록을 지울까요? (y/N)');
   // runTui: 주입된 삭제 함수 호출, 확인 대기는 1초 갱신에 지워지지 않고, 실패는 하단에 알리며 계속한다
   const handlers = {}; const frames = [];
   const ttyIn = { isTTY: true, setRawMode() {}, resume() {}, pause() {}, setEncoding() {}, on: (e, f) => { handlers[e] = f; }, removeListener() {} };
@@ -947,7 +868,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   const calls = [];
   tui.runTui({ stdin: ttyIn, stdout: ttyOut, store, pullRequest: () => null, now: () => at(2), remove: (keys, o) => { calls.push([keys, o]); throw new Error('디스크 오류'); } });
   try {
-    handlers.data('\x1b[B');
+    handlers.data('\x1b[B\x1b[B'); // Story 행 → 끝난 Task → 진행 중인 Task
     handlers.data('d');
     await new Promise((resolve) => setTimeout(resolve, 1300));
     assert.match(frames.at(-1), /기록을 지울까요\? \(y\/N\)/, '1초 갱신이 확인 상태를 지우지 않는다');
@@ -956,7 +877,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     handlers.data('y');
     assert.equal(calls.length, 1); assert.deepEqual(calls[0], [['r/run'], { forceKeys: ['r/run'] }]);
     assert.match(frames.at(-1), /삭제 실패: 디스크 오류/);
-    handlers.data('j');
+    handlers.data('k'); // 끝난 Task 행
     assert.doesNotMatch(frames.at(-1), /삭제 실패/, '다음 키에서 알림이 사라진다');
     // 한 입력에 'dyy' 처럼 여러 키가 와도 확인 단계에 들어가면 남은 키를 버린다
     handlers.data('dyy');
@@ -1678,14 +1599,14 @@ if (process.platform !== 'win32') {
     const tuiMod = await import('./lib/plan-status-tui.mjs');
     const rowBase = (await ps.listTasksAsync(store, { now: later(400000), pullRequest: () => undefined })).find((x) => x.key === key);
     const mkRow = (url) => ({ ...rowBase, task: { issue_url: url }, pull_request: null });
-    const draw = (url) => tuiMod.render([mkRow(url)], tuiMod.initState({ mode: 'table' }), { width: 140, height: 20, color: false, now: later(400000) }).join('\n');
+    const draw = (url) => tuiMod.render([mkRow(url)], tuiMod.initState(), { width: 140, height: 20, color: false, now: later(400000) }).join('\n');
     assert.match(draw('https://example.invalid/o/r/issues/12'), /pr-imp-wt\s+#12/);
     assert.doesNotMatch(draw('https://example.invalid/o/r/pull/12'), /#12/);
     assert.doesNotMatch(draw('https://www.notion.so/ws/Task-abc123def456'), /pr-imp-wt\s+#/);
     // 2라운드 리뷰: 80열에서도 이름을 먼저 줄이고 '#이슈 PR #N' 은 남긴다
-    const narrow = tuiMod.render([{ ...mkRow('https://example.invalid/o/r/issues/12'), pull_request: { number: 21, state: 'OPEN', url: null } }], tuiMod.initState({ mode: 'table' }), { width: 80, height: 20, color: false, now: later(400000) }).join('\n');
+    const narrow = tuiMod.render([{ ...mkRow('https://example.invalid/o/r/issues/12'), pull_request: { number: 21, state: 'OPEN', url: null } }], tuiMod.initState(), { width: 80, height: 20, color: false, now: later(400000) }).join('\n');
     assert.match(narrow, /▾ pr-i… PR #21 /, narrow);
-    const wider = tuiMod.render([{ ...mkRow('https://example.invalid/o/r/issues/12'), pull_request: { number: 21, state: 'OPEN', url: null } }], tuiMod.initState({ mode: 'table' }), { width: 100, height: 20, color: false, now: later(400000) }).join('\n');
+    const wider = tuiMod.render([{ ...mkRow('https://example.invalid/o/r/issues/12'), pull_request: { number: 21, state: 'OPEN', url: null } }], tuiMod.initState(), { width: 100, height: 20, color: false, now: later(400000) }).join('\n');
     assert.match(wider, /▾ pr-imp…  #12 PR #21 /, wider);
   }
   // url 이 없는 예전 캐시는 url: null
@@ -2017,7 +1938,7 @@ if (process.platform !== 'win32') {
   {
     const tuiMod = await import('./lib/plan-status-tui.mjs');
     const plan = await ps.listTasksAsync(store, { now: later(300000), pullRequest: prInfo });
-    const st = tuiMod.initState({ mode: 'table' });
+    const st = tuiMod.initState();
     st.pages = [{ kind: 'task', key, cursor: 0, scroll: 0, follow: true }];
     const screen = tuiMod.render(plan, st, { width: 140, height: 40, color: false, now: later(300000) }).join('\n');
     assert.match(screen, /PR {5}#21 OPEN {2}https:\/\/example\.invalid\/o\/r\/pull\/21/);
@@ -2026,7 +1947,7 @@ if (process.platform !== 'win32') {
   // TUI 의 Task 줄
   const tui = await import('./lib/plan-status-tui.mjs');
   const rows = await ps.listTasksAsync(store, { now: new Date(nowT.getTime() + 120000), pullRequest: prInfo });
-  assert.match(tui.render(rows, tui.initState({ mode: 'table' }), { width: 140, height: 30, color: false, now: nowT }).join('\n'), /pr-imp-wt\s+PR #21/);
+  assert.match(tui.render(rows, tui.initState(), { width: 140, height: 30, color: false, now: nowT }).join('\n'), /pr-imp-wt\s+PR #21/);
 }
 
 // 비동기 전환 AI 리뷰 1라운드 지적 반영
