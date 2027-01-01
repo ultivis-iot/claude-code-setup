@@ -544,7 +544,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
   // 한 화면 출력은 끝난 Story 도 펼쳐 Task 이름을 보인다(tui --once 와 인자 없는 파이프)
   {
     const doneStore = path.join(temporary, 'once-done-store');
-    for (const [key, story] of [['repo/done-one', '가'], ['repo/done-two', '나']]) {
+    for (const [key, story] of [['repo/done-one', '가'], ['repo/done-two', '나'], ...Array.from({ length: 20 }, (_, i) => ['repo/more-' + i, '다' + String(i).padStart(2, '0')])]) {
       const dir = path.join(doneStore, key);
       ps.initPlan(dir, { intent: 'i', story, steps: [{ id: 'k', title: 'K' }] });
       ps.transition(dir, { stepId: 'k', to: 'IN_PROGRESS' });
@@ -553,7 +553,7 @@ assert.match(ps.validatePlanInput({ intent: 'x', steps: [{ id: 'a', title: 't', 
     for (const args of [['tui', '--once'], []]) {
       const run = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, PLAN_STATUS_STORE: doneStore, NO_COLOR: '1' } });
       assert.equal(run.status, 0, run.stderr);
-      for (const name of [/▾ 가/, /▾ 나/, /▸ done-one/, /▸ done-two/]) assert.match(run.stdout, name);
+      for (const name of [/▾ 가/, /▾ 나/, /▸ done-one/, /▸ done-two/, /▾ 다19/, /▸ more-19/]) assert.match(run.stdout, name);
     }
   }
   // 빈 저장소

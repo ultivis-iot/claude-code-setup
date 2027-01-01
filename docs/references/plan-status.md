@@ -121,7 +121,7 @@ plan-status remove [--force] [--json] [--store 경로] [--] <key>...  # 고른 T
 ### 플랜 화면
 
 - Story 플랜: 경로 `Plan 현황 › <Story>`, Story 이름, 그 Story 의 Task 목록(Task 이름, 단계 `lifecycle`, 진행 n/m, 주의, 의도 `intent`). ↑↓ 로 Task 를 고르고 Enter 로 Task 플랜을 연다. Esc·← 목록.
-- Task 플랜: 경로 `Plan 현황 › <Story> › <Task>`, 제목(`task.title`), Issue URL, 의도, 개정 `revision` 과 승인 대기 개정 수, 모든 Step 을 순서대로(상태 기호·id·제목·담당, 아래에 들여써서 내용 `detail`·완료 기준 `verify`·선행 `depends_on`). ↑↓ 로 Step 을 고르고 PgUp/PgDn 으로 한 화면씩 스크롤한다. Enter 로 Step 상세를 열고 Esc 로 Task 플랜에 돌아온다. Esc·← 는 Story 플랜에서 왔으면 Story 플랜, 아니면 목록으로 돌아간다. 선택한 행은 배경색으로, 색이 없으면 줄 앞 `›` 로 표시한다. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. 한 화면 출력(파이프·`tui --once`)은 끝난 Story 도 펼쳐 Task 행을 보인다(화면 높이를 넘는 행은 나오지 않는다). Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
+- Task 플랜: 경로 `Plan 현황 › <Story> › <Task>`, 제목(`task.title`), Issue URL, 의도, 개정 `revision` 과 승인 대기 개정 수, 모든 Step 을 순서대로(상태 기호·id·제목·담당, 아래에 들여써서 내용 `detail`·완료 기준 `verify`·선행 `depends_on`). ↑↓ 로 Step 을 고르고 PgUp/PgDn 으로 한 화면씩 스크롤한다. Enter 로 Step 상세를 열고 Esc 로 Task 플랜에 돌아온다. Esc·← 는 Story 플랜에서 왔으면 Story 플랜, 아니면 목록으로 돌아간다. 선택한 행은 배경색으로, 색이 없으면 줄 앞 `›` 로 표시한다. Plan·메모·사유의 제어 문자는 공백으로 바꿔 출력한다. 끝난 Story·Task 는 접혀서 시작한다. 터미널이 아니면(파이프) 한 화면만 출력한다. 한 화면 출력(파이프·`tui --once`)은 끝난 Story 도 펼쳐 Task 행을 보이며, 화면 높이로 자르지 않고 모든 행을 출력한다. Herdr 패널에 띄우면 HerdRabbit 에서도 같은 화면이 보인다.
 
 ## 기존 작업 가져오기
 

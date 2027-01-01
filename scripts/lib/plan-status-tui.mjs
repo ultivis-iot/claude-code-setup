@@ -522,7 +522,8 @@ export async function runTui({ once = false, stdin = process.stdin, stdout = pro
   const oneShot = once || !stdin.isTTY || !stdout.isTTY;
   const state = initState({ openStories: oneShot });
   const tasksNow = () => ps.listTasks(store, { now: now() });
-  const frame = (tasks = tasksNow()) => render(tasks, state, { width: stdout.columns || 120, height: stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
+  const frame = (tasks = tasksNow()) => render(tasks, state, { width: stdout.columns || 120, // 한 번만 출력하면 스크롤할 수 없으므로 화면 높이로 자르지 않고 모든 행을 낸다
+    height: oneShot ? buildRows(tasks, state).length + 5 + PANEL_LINES : stdout.rows || 30, color: !process.env.NO_COLOR && stdout.isTTY === true });
   if (oneShot) {
     await refreshPullRequests(ps.prTargets(store, { now: now() }), { store, pullRequest, now: now() });
     stdout.write(frame().join('\n') + '\n');
